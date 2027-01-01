@@ -97,9 +97,10 @@ type KeptPool struct {
 // Node is what the IncusOS API of one node said in one observation.
 //
 // If Unread is not "", the node couldn't be read. Then every other field is
-// zero, with two exceptions: Route can name a route that answered a part of the
-// read, and the Address of Fallback can come from an earlier model of a real
-// cluster. So look at Unread before you read another field.
+// zero, with three exceptions: Route can name a route that answered a part of
+// the read, the Address of Fallback can come from an earlier model of a real
+// cluster, and FallbackTried can have ports. So look at Unread before you read
+// another field.
 type Node struct {
 	// Unread says why the node couldn't be read. It is "" when the node was
 	// read.
@@ -159,6 +160,12 @@ type Node struct {
 	// Fallback is the fallback listener of the node, which is the second
 	// way into its IncusOS API.
 	Fallback Fallback `json:"fallback"`
+
+	// FallbackTried are the ports at which the observation tried the fallback
+	// listener of a node that it couldn't read and whose own port isn't
+	// known. They are the ports that other nodes report. It is nil for every
+	// other node.
+	FallbackTried []int `json:"fallback_tried,omitempty"`
 }
 
 // Updates is the update configuration of one node and the state of its last

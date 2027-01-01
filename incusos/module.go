@@ -197,10 +197,10 @@ func withSay(c *model.Cluster, nodes map[string]Node) map[string]Node {
 	return counted
 }
 
-// FallbackUntried reports whether the observation behind c had no way to try
-// the fallback listener of node. That is so on a real cluster when no route to
-// node answered, and neither an earlier model nor another node gave a port for
-// the listener.
+// FallbackUntried reports whether the observation behind c didn't try the
+// fallback listener of node at the node's own port, since neither an earlier
+// model nor the node gave that port. FallbackTried of the node has the ports of
+// other nodes that were tried in its place.
 //
 // A node whose Incus died while its IncusOS still runs answers only on its
 // fallback listener. So when FallbackUntried reports true, the missing answer
@@ -212,7 +212,7 @@ func FallbackUntried(c *model.Cluster, node string) bool {
 	s := From(c)
 	n, ok := s.Nodes[node]
 
-	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && n.Fallback.Address == "" && len(reportedPorts(withSay(c, s.Nodes))) == 0
+	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && n.Fallback.Address == ""
 }
 
 // reportedPorts are the ports of the fallback listeners of the nodes read, in order and none twice.
@@ -238,6 +238,8 @@ func reportedPorts(nodes map[string]Node) []int {
 
 // readByFallback is the node as its fallback listener at host answers, on the first of ports where one answers. Without an answer it is unread, with why each port didn't answer added.
 func readByFallback(ctx context.Context, client *http.Client, name, host string, ports []int, unread Node) Node {
+	unread.FallbackTried = ports
+
 	for _, port := range ports {
 		address := net.JoinHostPort(host, strconv.Itoa(port))
 

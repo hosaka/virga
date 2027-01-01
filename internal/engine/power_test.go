@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -397,7 +396,7 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 	}
 }
 
-// powered has h answer for the state of the machine node, which runs until it is stopped when running is true.
+// powered has h answer for the state of the machine node, which runs from the start when running is true.
 func powered(h *host, node string, running bool) {
 	var up atomic.Bool
 
@@ -405,9 +404,12 @@ func powered(h *host, node string, running bool) {
 
 	h.HandleFunc("/1.0/instances/"+node+"/state", func(r *http.Request) (int, any) {
 		if r.Method == http.MethodPut {
-			up.Store(false)
+			var put api.InstanceStatePut
 
-			return ended("stop")
+			_ = json.NewDecoder(r.Body).Decode(&put)
+			up.Store(put.Action == "start")
+
+			return ended(put.Action)
 		}
 
 		if up.Load() {
@@ -418,12 +420,19 @@ func powered(h *host, node string, running bool) {
 	})
 }
 
-// labOfTwo is the environment lab with the machines node-1 and node-2, of which running run until they are stopped.
+// labOfTwo is the environment lab with the machines node-1 and node-2, of which running run.
 func labOfTwo(t *testing.T, running ...string) *env.Env {
 	t.Helper()
 
+	return labOf(t, 2, running...)
+}
+
+// labOf is the environment lab with the machines node-1 to node-<nodes>, 3 at most, of which running run.
+func labOf(t *testing.T, nodes int, running ...string) *env.Env {
+	t.Helper()
+
 	top := topology.Reference()
-	top.Nodes = top.Nodes[:2]
+	top.Nodes = top.Nodes[:nodes]
 
 	h, connected := hostOf(t, top, "202612151427", nil)
 
@@ -527,6 +536,18 @@ func TestAnInterruptedStopGivesNoReasonForASkippedPowerOff(t *testing.T) {
 	}
 }
 
+// memberServer is what n answers on GET /1.0 as the member name of its cluster.
+func memberServer(n *fake.Node, name string) api.Server {
+	member := server(true)
+	member.Auth = "trusted"
+	member.APIExtensions = []string{"clustering"}
+	member.Environment.Certificate = n.Certificate()
+	member.Environment.CertificateFingerprint = "f1"
+	member.Environment.ServerName = name
+
+	return member
+}
+
 // members is lab's target whose nodes, two of them, are the members of one cluster. node-1 passes a request on to node-2 once it was asked more than fails times.
 func members(t *testing.T, fails int) (*module.Target, []*fake.Node) {
 	t.Helper()
@@ -539,12 +560,7 @@ func members(t *testing.T, fails int) (*module.Target, []*fake.Node) {
 	}
 
 	for i, n := range nodes {
-		member := server(true)
-		member.Auth = "trusted"
-		member.APIExtensions = []string{"clustering"}
-		member.Environment.Certificate = n.Certificate()
-		member.Environment.CertificateFingerprint = "f1"
-		member.Environment.ServerName = listed[i].ServerName
+		member := memberServer(n, listed[i].ServerName)
 
 		n.Handle("/1.0/cluster/members", listed)
 		n.HandleFunc("/1.0", func(r *http.Request) (int, any) {
@@ -631,29 +647,21 @@ func TestAPowerOnByACommandWaitsForThePeers(t *testing.T) {
 		name  string
 		on    *op.Operation[struct{}]
 		bound map[op.Definition]engine.Command
-		lost  []string
 		fails int    // how often node-1 doesn't reach node-2
 		after string // the line that the wait comes after, "" for the plan's own
 		asked int    // how often node-1 is asked for node-2
 	}{
-		{"a bound command", planned, bound, nil, 2, "operation world.poweron: done", 3},
-		{"its spec's command", scripted, nil, nil, 2, "operation world.poweron: done", 3},
-		{"its plan", planned, nil, nil, 2, "", 3},
-		{"a bound command beside a lost member", planned, bound, []string{"node-2"}, math.MaxInt, "operation world.poweron: done", 0},
+		{"a bound command", planned, bound, 2, "operation world.poweron: done", 3},
+		{"its spec's command", scripted, nil, 2, "operation world.poweron: done", 3},
+		{"its plan", planned, nil, 2, "", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := labOfTwo(t, "node-1", "node-2")
-
-			err := e.SetLost(tc.lost)
-			if err != nil {
-				t.Fatalf("SetLost: %v", err)
-			}
-
 			target, nodes := members(t, tc.fails)
 			m := powerModule{worldModule: worldModule{w: newWorld()}, on: tc.on.With(struct{}{})}
 			r, out := start(t, engine.Options{Target: target, Modules: []module.Module{m}, Bound: tc.bound})
 
-			err = r.StartEnv(t.Context(), e)
+			err := r.StartEnv(t.Context(), e)
 			if err == nil || !strings.HasPrefix(err.Error(), notReady) {
 				t.Fatalf("StartEnv() = %v with the output %q, want it to get to the nodes' readiness", err, lines(out))
 			}
@@ -667,6 +675,147 @@ func TestAPowerOnByACommandWaitsForThePeers(t *testing.T) {
 
 			if asked(nodes[0]) != tc.asked {
 				t.Errorf("node-1 was asked for node-2 %d times, want %d", asked(nodes[0]), tc.asked)
+			}
+		})
+	}
+}
+
+// losing is lab's target with the nodes node-1 to node-3 of one cluster. Those of lost don't answer, and the cluster lists them as Offline when stillMembers is true.
+func losing(t *testing.T, lost []string, stillMembers bool) *module.Target {
+	t.Helper()
+
+	nodes := fake.NewCluster(t, 3)
+
+	var (
+		addresses []string
+		listed    []api.ClusterMember
+	)
+
+	for i, n := range nodes {
+		name := fmt.Sprintf("node-%d", i+1)
+		addresses = append(addresses, n.Addr())
+
+		switch {
+		case !slices.Contains(lost, name):
+			listed = append(listed, api.ClusterMember{ServerName: name, URL: n.URL(), Status: "Online"})
+		case stillMembers:
+			listed = append(listed, api.ClusterMember{ServerName: name, URL: n.URL(), Status: "Offline"})
+		}
+	}
+
+	for i, n := range nodes {
+		name := fmt.Sprintf("node-%d", i+1)
+		if slices.Contains(lost, name) {
+			n.Stop()
+
+			continue
+		}
+
+		n.Handle("/1.0", memberServer(n, name))
+		n.Handle("/1.0/cluster/members", listed)
+	}
+
+	return nodesAt(t, addresses...)
+}
+
+func TestStartEnvRefusesALostMember(t *testing.T) {
+	const (
+		one = "node-1 is lost and is still a member of the cluster, and the power-on needs every member online. Run virga cluster remove node-1 --env lab, then virga env start lab again"
+		two = "node-1 and node-3 are lost and are still members of the cluster, and the power-on needs every member online. Run virga cluster remove node-1 --env lab, then virga cluster remove node-3 --env lab, then virga env start lab again"
+	)
+
+	online := func(c *model.Cluster) error {
+		for name, m := range c.Members {
+			if m.Status != model.Online {
+				return fmt.Errorf("%s is %s", name, m.Status)
+			}
+		}
+
+		return nil
+	}
+
+	for _, tc := range []struct {
+		name         string
+		lost         []string
+		stillMembers bool     // the cluster lists the lost nodes
+		running      []string // the machines that run before the start
+		bound        bool     // a script is bound to the power-on
+		want         string   // the refusal, "" when the power-on runs
+		unchanged    bool     // the refusal says that nothing changed
+	}{
+		{"a lost member while the others run", []string{"node-1"}, true, []string{"node-2", "node-3"}, false, one, true},
+		{"a lost member while a machine is off", []string{"node-1"}, true, []string{"node-2"}, false, one, false},
+		{"two lost members", []string{"node-1", "node-3"}, true, nil, false, two, false},
+		{"a lost node that is no member", []string{"node-1"}, false, nil, false, "", false},
+		{"a lost member with a bound command", []string{"node-1"}, true, []string{"node-2", "node-3"}, true, one, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var planned, ran atomic.Int32
+
+			on := intent(func(p *plan.Plan, _ *model.Cluster) {
+				planned.Add(1)
+
+				p.Gate("g", holds)
+				p.Wait(plan.Wait{Name: "every member is online", Check: online, Deadline: time.Minute})
+				p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
+					ran.Add(1)
+
+					return nil
+				}})
+			})
+
+			e := labOf(t, 3, tc.running...)
+
+			err := e.SetLost(tc.lost)
+			if err != nil {
+				t.Fatalf("SetLost: %v", err)
+			}
+
+			script, dir := carryScript(t, "")
+			opts := engine.Options{Target: losing(t, tc.lost, tc.stillMembers), Modules: []module.Module{powerModule{worldModule: worldModule{w: newWorld()}, on: on}}}
+
+			if tc.bound {
+				opts.Dir = t.TempDir()
+				opts.Bound = map[op.Definition]engine.Command{on.Definition(): {Path: script}}
+			}
+
+			r, out := start(t, opts)
+
+			// One round is all that fits in the 5 seconds.
+			engine.SetInterval(t, time.Minute)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			err = r.StartEnv(ctx, e)
+
+			recorded, listErr := r.Records().List()
+			if listErr != nil {
+				t.Fatalf("List: %v", listErr)
+			}
+
+			if tc.want == "" {
+				if err == nil || !strings.HasPrefix(err.Error(), "node-2: the environment's client certificate: ") || ran.Load() != 1 || len(recorded) != 1 {
+					t.Fatalf("StartEnv() = %v after %d runs of the power-on's step and with %d records, want it to get to the nodes' readiness after one:\n%s", err, ran.Load(), len(recorded), out)
+				}
+
+				return
+			}
+
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("StartEnv() = %v, want %s:\n%s", err, tc.want, out)
+			}
+
+			if exists(filepath.Join(dir, "conf"))(nil) == nil {
+				t.Errorf("StartEnv() ran the bound script:\n%s", out)
+			}
+
+			if errors.Is(err, engine.ErrTimeout) || errors.Is(err, engine.ErrRefused) != tc.unchanged {
+				t.Errorf("StartEnv() is ErrTimeout %t and ErrRefused %t, want false and %t", errors.Is(err, engine.ErrTimeout), errors.Is(err, engine.ErrRefused), tc.unchanged)
+			}
+
+			if planned.Load() != 0 || ran.Load() != 0 || len(recorded) != 0 {
+				t.Errorf("StartEnv() planned the power-on %d times, ran its step %d times and left %d records, want none", planned.Load(), ran.Load(), len(recorded))
 			}
 		})
 	}

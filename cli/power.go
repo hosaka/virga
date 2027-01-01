@@ -26,9 +26,10 @@ minutes at most, because a node answers only once the cluster's database has a m
 A node that a test destroyed is called lost. Virga leaves its machine off. virga env
 reinstall rebuilds the node, and virga env snapshot restore brings every node back.
 
-If a lost node is still a member of the cluster, this command fails, because virga
-cluster poweron needs every member online. The operation is then unfinished. End it with
-virga operation abandon, and take the node out of the cluster with virga cluster remove.
+If a lost node is still a member of the cluster, this command refuses the power-on as soon
+as the cluster lists its members, because virga cluster poweron needs every member online.
+No operation is started. Take the node out of the cluster with virga cluster remove, and
+run this command again.
 
 While the command runs, the environment is locked, and other commands can't change it.
 

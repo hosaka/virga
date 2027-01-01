@@ -50,16 +50,17 @@ func TestAnObservationReadsASizePastASilentContainer(t *testing.T) {
 		n.Handle("/1.0/storage-pools", []api.StoragePool{})
 	}
 
-	// The cluster's server is node-1, the first member online by name.
 	ended := make(chan struct{})
 	t.Cleanup(func() { close(ended) })
 
-	nodes[0].HandleFunc("/1.0/instances/a-silent/sftp", func(*http.Request) (int, any) {
-		<-ended
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/instances/a-silent/sftp", func(*http.Request) (int, any) {
+			<-ended
 
-		return http.StatusInternalServerError, "gone"
-	})
-	nodes[0].Files("default", "b-app", map[string]string{imageSize: "20971520\n", appSize: "20971520\n"})
+			return http.StatusInternalServerError, "gone"
+		})
+		n.Files("default", "b-app", map[string]string{imageSize: "20971520\n", appSize: "20971520\n"})
+	}
 
 	began := time.Now()
 
@@ -73,9 +74,14 @@ func TestAnObservationReadsASizePastASilentContainer(t *testing.T) {
 		t.Errorf("the observation took %s, want the two seconds a silent container has", took)
 	}
 
-	got := slices.DeleteFunc(nodes[0].Requests(), func(r string) bool { return !strings.Contains(r, "/sftp") })
+	// All of one observation's connections go to the member that answered.
+	var got []string
+	for _, n := range nodes {
+		got = append(got, slices.DeleteFunc(n.Requests(), func(r string) bool { return !strings.Contains(r, "/sftp") })...)
+	}
+
 	if !slices.Equal(got, []string{sftpOf("a-silent"), sftpOf("b-app")}) {
-		t.Errorf("the cluster's server had the connections %v, want a-silent's and then b-app's", got)
+		t.Errorf("the members had the connections %v, want a-silent's and then b-app's", got)
 	}
 
 	requireDevices(t, linstor.From(c), appResource, map[string]int64{"node-1": 10485760}, map[string]string{"node-2": noContainer, "node-3": noContainer})

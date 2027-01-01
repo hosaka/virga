@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -635,6 +636,12 @@ func TestFallbackUntried(t *testing.T) {
 		t.Fatal("with no listener's port known node-1's listener was tried, want it untried")
 	}
 
+	withNode(c, "node-2", func(n *incusos.Node) { n.Fallback.Address = ":8445" })
+
+	if !incusos.FallbackUntried(c, "node-1") {
+		t.Fatal("with only node-2's port known node-1's own listener was tried, want it untried")
+	}
+
 	withNode(c, "node-1", func(n *incusos.Node) { n.Fallback.Address = ":8445" })
 
 	if incusos.FallbackUntried(c, "node-1") {
@@ -694,6 +701,67 @@ func TestObserveTriesTheFallbackPortOthersReport(t *testing.T) {
 	if !strings.Contains(got.Unread, "fallback 127.0.0.1:8445") || len(fallback.Requests()) != 0 {
 		t.Fatalf("on a virtual target node-1 is %+v and the reported listener saw %v, want it unread at the fixed port and nothing asked", got, fallback.Requests())
 	}
+}
+
+func TestObserveKeepsThePortsItTriedOnAnUnreadNode(t *testing.T) {
+	target := newTarget(t, false)
+	down, other, refusing := fake.NewNode(t), installedNode(t, target), fake.NewNode(t)
+	down.Stop()
+	refusing.Stop()
+	reports(other, refusing.Addr())
+
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: down.Addr()}
+	c.Nodes["node-2"] = model.Node{Address: other.Addr()}
+
+	got := observe(t, target, c)
+	want := []int{portOf(t, refusing.Addr())}
+
+	if !slices.Equal(got.Nodes["node-1"].FallbackTried, want) || got.Nodes["node-2"].FallbackTried != nil {
+		t.Fatalf("node-1 tried %v and node-2, which was read, %v, want %v and nil", got.Nodes["node-1"].FallbackTried, got.Nodes["node-2"].FallbackTried, want)
+	}
+
+	// node-3 is read only by the port node-2 reports, and then reports another of its own.
+	listener := installedNode(t, target)
+	reports(listener, "127.0.0.1:9443")
+	reports(other, listener.Addr())
+
+	_, port, err := net.SplitHostPort(down.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// node-1 has a host of its own, where node-3's listener doesn't answer.
+	c.Nodes["node-1"] = model.Node{Address: net.JoinHostPort("127.0.0.2", port)}
+	c.Nodes["node-3"] = model.Node{Address: down.Addr()}
+
+	got = observe(t, target, c)
+	want = []int{portOf(t, listener.Addr())}
+
+	if got.Nodes["node-3"].Route != incusos.RouteFallback || !slices.Equal(got.Nodes["node-1"].FallbackTried, want) {
+		t.Fatalf("with node-3 read by its listener, node-3 is %+v and node-1 tried %v, want it read by the fallback route and %v", got.Nodes["node-3"], got.Nodes["node-1"].FallbackTried, want)
+	}
+}
+
+// reports makes n report listen as the address of its fallback listener.
+func reports(n *fake.Node, listen string) {
+	n.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{ListenAddress: listen}})
+}
+
+func portOf(t *testing.T, address string) int {
+	t.Helper()
+
+	_, value, err := net.SplitHostPort(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	port, err := strconv.Atoi(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return port
 }
 
 func TestAnOutsidersFallbackPortIsNoOthers(t *testing.T) {

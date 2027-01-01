@@ -287,6 +287,8 @@ func TestIdentity(t *testing.T) {
 
 func TestCoreObserverReadsACluster(t *testing.T) {
 	nodes := newCluster(t)
+	nodes[2].Stop()
+
 	target := envTarget(t, nodes)
 
 	c, err := module.Observe(t.Context(), target, nil)
@@ -334,8 +336,8 @@ func TestCoreObserverReadsACluster(t *testing.T) {
 	}
 
 	info, err := srv.GetConnectionInfo()
-	if err != nil || info.URL != nodes[0].URL() {
-		t.Fatalf("Cluster() reached %+v, %v, want node-1, the first member online", info, err)
+	if err != nil || info.URL != "https://"+c.Server.Address {
+		t.Fatalf("Cluster() reached %+v, %v, want the member that answered the core at %s", info, err, c.Server.Address)
 	}
 }
 

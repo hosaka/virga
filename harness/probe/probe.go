@@ -134,8 +134,8 @@ func checkMarkerIntact(ctx context.Context, p *Probe) error {
 // the scenario removed the probe's member from the cluster.
 //
 // Gone connects to the cluster with the model that the probe was started on. In
-// an environment it tries the members that were online then, in the order of
-// their names.
+// an environment it tries the members that were online then.
+// [module.Target.Cluster] says in which order.
 var Gone Check = checkGone
 
 func checkGone(ctx context.Context, p *Probe) error {

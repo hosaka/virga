@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/cliconfig"
@@ -68,10 +69,11 @@ Offline, Evacuated, Evacuating or Restoring. A member keeps one of the last thre
 dies during maintenance.
 
 The removal is also refused if the cluster's database would lose its majority. The
-member can't take part any more, so Incus removes it by force.
+member can't take part any more, so Incus removes it by force. Another voter counts toward
+the majority when it is online, or when it is evacuated and its own Incus answers.
 
 If your Incus client's remote for a real cluster has the address of this member, Virga
-changes it to the address of another one.`,
+changes it to the address of another one. A system-wide remote is left as it is.`,
 	Examples: []string{"virga cluster remove node-1", "virga cluster remove node-1 --dry-run"},
 	Plan:     planRemove,
 	TakesPart: func(m module.Module) bool {
@@ -89,7 +91,7 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 	p.Gate("the database keeps a majority without "+member, keepsMajority(member))
 
 	if incusos.FallbackUntried(c, member) {
-		p.Note(fmt.Sprintf("IncusOS on %s couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, member))
+		p.Note(fallbackNote(c, member))
 	}
 
 	p.Summary("removes " + member + " from the cluster by force")
@@ -107,6 +109,28 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 
 	p.Post(member+" isn't a member", removed(member))
 	p.Post("no trusted certificate is named "+member, noCertificateNamed(member))
+}
+
+// fallbackNote says what the observation tried of the fallback listener of member, whose own port it didn't know.
+func fallbackNote(c *model.Cluster, member string) string {
+	tried := "couldn't be tried on its fallback listener, whose port no node reports"
+
+	ports := incusos.From(c).Nodes[member].FallbackTried
+	if len(ports) > 0 {
+		names := make([]string, len(ports))
+		for i, port := range ports {
+			names[i] = strconv.Itoa(port)
+		}
+
+		noun := "port"
+		if len(ports) > 1 {
+			noun = "ports"
+		}
+
+		tried = "was tried on its fallback listener at the " + noun + " that other nodes report, " + Enumerated(names) + ", and nothing answered. Its own port isn't known"
+	}
+
+	return fmt.Sprintf("IncusOS on %s %s. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, tried, member)
 }
 
 // maintenance are the statuses Incus gives a member under maintenance before it looks at the heartbeat, so a member that dies in one keeps it.
@@ -151,7 +175,7 @@ func isLost(planned *model.Cluster, member string) model.Check {
 	}
 }
 
-// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online and not silent.
+// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online and not silent, or Evacuated with their own Incus answering.
 func keepsMajority(member string) model.Check {
 	return func(c *model.Cluster) error {
 		members, err := c.MemberNames()
@@ -181,7 +205,7 @@ func keepsMajority(member string) model.Check {
 			switch {
 			case silent:
 				unanswered = append(unanswered, name)
-			case m.Status == Online:
+			case m.Status == Online, m.Status == Evacuated && n.Answers && n.Unread == "" && n.Clustered:
 				online++
 			}
 		}
@@ -191,7 +215,7 @@ func keepsMajority(member string) model.Check {
 			return nil
 		}
 
-		err = fmt.Errorf("without %s, %d of %d database voters left are online and a majority needs %d", member, online, voters, majority)
+		err = fmt.Errorf("without %s, %d of %d database voters left are online or answer while evacuated, and a majority needs %d", member, online, voters, majority)
 		if len(unanswered) > 0 {
 			err = fmt.Errorf("%w. Nothing answers for %s", err, strings.Join(unanswered, " or "))
 		}
@@ -303,9 +327,9 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	}
 }
 
-// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, kept on the remote ones, and unknown when the pools weren't read.
+// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, kept on the remote ones, and unknown when what was read can't tell.
 func (s *State) instanceNote(i Instance) string {
-	if s.PoolsUnread != "" {
+	if s.PoolsUnread != "" || (s.VolumesUnread != "" && len(i.Pools) == 0) {
 		return unknownData(i)
 	}
 
@@ -376,14 +400,14 @@ func repointStep(c *model.Cluster, member string) plan.Step {
 
 	return plan.Step{
 		Name: "repoint the client's remote off " + member,
-		Say:  fmt.Sprintf("drop %s from the addresses of the Incus client's remote, adding %s when none is left, and save the client's configuration", address, fallback),
+		Say:  fmt.Sprintf("drop %s from the addresses of the Incus client's remote, adding %s when none is left, and save the client's configuration. A system-wide remote is left as it is", address, fallback),
 		Do: func(_ context.Context, a *plan.Action) error {
 			return repoint(a, address, fallback)
 		},
 	}
 }
 
-// repoint drops address from the addresses of the target's remote and from its last working address, adding fallback when none is left, and saves the client's configuration.
+// repoint drops address from the addresses of the target's remote and from its last working address, adding fallback when none is left, and saves the client's configuration. It leaves a system-wide remote as it is, since the client's save doesn't write one.
 func repoint(a *plan.Action, address, fallback string) error {
 	name, path := a.Target.Name, a.Target.Config
 	if path == "" {
@@ -398,6 +422,12 @@ func repoint(a *plan.Action, address, fallback string) error {
 	r, ok := conf.Remotes[name]
 	if !ok {
 		return fmt.Errorf("the Incus client's configuration %s has no remote %s", path, name)
+	}
+
+	if r.Global {
+		a.Say(leftGlobal(name, conf.GlobalConfigPath("config.yml"), address, r.Addrs))
+
+		return nil
 	}
 
 	addresses := slices.DeleteFunc(slices.Clone(r.Addrs), func(addr string) bool { return addr == address })
@@ -430,6 +460,23 @@ func repoint(a *plan.Action, address, fallback string) error {
 	a.Say(fmt.Sprintf("dropped %s from remote %s, which is now at %s", address, name, strings.Join(addresses, ", ")))
 
 	return nil
+}
+
+// leftGlobal says that the system-wide remote name, of the file at path, is left as it is, and what it costs when addrs still have address.
+func leftGlobal(name, path, address string, addrs []string) string {
+	at := slices.Index(addrs, address)
+	if at < 0 {
+		return fmt.Sprintf("remote %s is system-wide, in %s, and doesn't name %s, so it is left as it is", name, path, address)
+	}
+
+	left := fmt.Sprintf("remote %s is system-wide, in %s, so it is left as it is. It still has %s", name, path, address)
+	take := fmt.Sprintf(". Take %s out of the remote in %s", address, path)
+
+	if at == 0 {
+		return left + fmt.Sprintf(" as its first address, so the incus client tries %s first and walks past it, and so do the scripts and the tofu that Virga starts with the remote", address) + take
+	}
+
+	return left + ", which the incus client tries only when no address before it answers" + take
 }
 
 // saveConfig replaces the file at path with conf, as replaceFile does.

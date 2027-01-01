@@ -52,6 +52,19 @@ func (p powerOffRefusal) Unwrap() []error {
 	return []error{ErrPowerOffRefused, p.refusal}
 }
 
+// lostMembers is the refusal of a power-on while lost nodes are members of the cluster, with its own text alone.
+type lostMembers struct {
+	text string
+}
+
+func (l lostMembers) Error() string {
+	return l.text
+}
+
+func (lostMembers) Unwrap() error {
+	return ErrRefused
+}
+
 // StopEnv stops the machines of the environment e, as virga env stop does. The
 // target of the run must be the target of e.
 //
@@ -189,9 +202,10 @@ func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
 // A lost node is a node that a fault destroyed. A fault is something that Virga
 // does to an environment in a test and that an operator never does on purpose.
 // StartEnv doesn't start the machine of a lost node and doesn't wait for it,
-// and it prints a line that names the lost nodes. The plan of the power-on
-// still waits for a lost node that is a member, until virga cluster remove
-// takes it out of the cluster.
+// and it prints a line that names the lost nodes. A power-on needs every member
+// online. So if a lost node is still a member, StartEnv refuses the power-on as
+// soon as the cluster lists its members. No operation starts, and the error
+// names the virga cluster remove that takes the node out of the cluster.
 //
 // If a wait ran out of time, the error wraps [ErrTimeout] and says how to go
 // on. If Virga refuses the power-on, the error wraps [ErrRefused] only when
@@ -283,7 +297,7 @@ func byForce(e *env.Env) string {
 	return fmt.Sprintf("virga env stop --force %s stops its machines, as a power cut does", e.Name)
 }
 
-// powerOn runs the power-on of the module that implements op.Power once its gates hold, waiting for them until end. A carrier runs none of the plan's waits, so after one it waits until every member but the lost ones reaches the others, for as long as the members may still start.
+// powerOn runs the power-on of the module that implements op.Power once its gates hold, waiting for them until end, and refuses it when one of lost is a member. A carrier runs none of the plan's waits, so after one it waits until every member reaches the others, for as long as the members may still start.
 func (r *Run) powerOn(ctx context.Context, e *env.Env, lost []string, end time.Time) error {
 	p, ok := op.PowerOf(r.modules)
 	if !ok {
@@ -295,20 +309,37 @@ func (r *Run) powerOn(ctx context.Context, e *env.Env, lost []string, end time.T
 		return err
 	}
 
-	err = r.operateOnceGatesHold(ctx, e, q, left(end))
+	err = r.operateOnceGatesHold(ctx, e, lost, q, left(end))
 	if err != nil || carrierOf(q) == nil {
 		return err
 	}
 
-	w := plan.PeersWait(lost...)
+	w := plan.PeersWait()
 	w.Deadline = max(left(end), w.Deadline)
 
 	return stuck(e, r.Wait(ctx, w))
 }
 
-// operateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q on e planned from the model they held on.
-func (r *Run) operateOnceGatesHold(ctx context.Context, e *env.Env, q Request, deadline time.Duration) error {
-	c, err := r.held(ctx, plan.Wait{Name: "the gates of " + q.Name + " hold", Check: gatesHold(r.modules, q.Intent), Deadline: deadline})
+// operateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q on e planned from the model they held on. It refuses at the first model that lists one of lost as a member.
+func (r *Run) operateOnceGatesHold(ctx context.Context, e *env.Env, lost []string, q Request, deadline time.Duration) error {
+	noneLost, gates := noLostMember(e, lost), gatesHold(r.modules, q.Intent)
+
+	check := func(c *model.Cluster) error {
+		err := noneLost(c)
+		if err != nil {
+			return err
+		}
+
+		return gates(c)
+	}
+
+	c, err := r.held(ctx, plan.Wait{Name: "the gates of " + q.Name + " hold", Check: check, Deadline: deadline})
+
+	refusal, refused := errors.AsType[lostMembers](err)
+	if refused {
+		return refusal
+	}
+
 	if err != nil {
 		return stuck(e, err)
 	}
@@ -316,6 +347,35 @@ func (r *Run) operateOnceGatesHold(ctx context.Context, e *env.Env, q Request, d
 	q.Observed = c
 
 	return stuckPowerOn(e, r.Operate(ctx, q))
+}
+
+// noLostMember fails for good when c lists one of lost as a member, and names the removal.
+func noLostMember(e *env.Env, lost []string) model.Check {
+	return func(c *model.Cluster) error {
+		var names, ways []string
+
+		for _, node := range lost {
+			_, member := c.Members[node]
+			if member {
+				names = append(names, node)
+				ways = append(ways, fmt.Sprintf("virga cluster remove %s --env %s", node, e.Name))
+			}
+		}
+
+		if len(names) == 0 {
+			return nil
+		}
+
+		are := "is lost and is still a member"
+		if len(names) > 1 {
+			are = "are lost and are still members"
+		}
+
+		ways = append(ways, fmt.Sprintf("virga env start %s again", e.Name))
+
+		return model.WontRecover(lostMembers{fmt.Sprintf("%s %s of the cluster, and the power-on needs every member online. Run %s",
+			strings.Join(names, " and "), are, strings.Join(ways, ", then "))})
+	}
 }
 
 // gatesHold holds when every gate of intent's plan on the model holds, and is their failures.

@@ -146,6 +146,7 @@ type Target struct {
 
 	fromEarlier *model.Cluster // the last core that took its nodes from Earlier
 	silent      *silence       // what one observation learns, shared by every copy of its target. nil outside one.
+	answered    *answered      // the server that answered last, shared by every copy of the target. nil until an observation used it.
 }
 
 // FromEarlier reports whether c is a model that [Observe] built with the nodes
@@ -283,7 +284,10 @@ func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, e
 //
 // Cluster tries each of Entries in order and returns the first that answers.
 // Without Entries, as in an environment, it tries the members that c has as
-// online, in the order of their names.
+// online, in the order of their names. In both cases it tries the server that
+// answered the target last first, while that server is among those that the
+// call tries, and then the others in order. [Observe] and Cluster note which
+// server answered. A target that Observe never used has no such server.
 //
 // It returns an error that wraps [model.ErrNoCluster] or
 // [model.ErrMembersUnread] when c has no list of the members. When no server
@@ -305,9 +309,11 @@ func (t *Target) Cluster(ctx context.Context, c *model.Cluster) (incus.InstanceS
 
 	var reasons []error
 
-	for _, url := range urls {
+	for _, url := range t.answered.first(urls) {
 		srv, err := t.Incus(ctx, url)
 		if err == nil {
+			t.answered.note(url)
+
 			return srv, nil
 		}
 

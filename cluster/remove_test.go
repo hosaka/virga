@@ -148,12 +148,14 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 	}
 
 	c := justDown()
-	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3. Nothing answers for node-4 or node-5")
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3. Nothing answers for node-4 or node-5")
 
 	// Incus lists these two as they are, and something answers at both.
 	memberAs(c, "node-4", cluster.Offline, true)
 	memberAs(c, "node-5", cluster.Evacuated, true)
-	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3")
+	// An accepted connection alone doesn't count an evacuated voter, and formed had set Clustered.
+	cluster.From(c).Nodes["node-5"] = cluster.Node{Answers: true}
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3")
 
 	// As through one forwarded port, which leads to no member's own address.
 	forwarded := justDown()
@@ -170,6 +172,54 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 		if err != nil {
 			t.Errorf("with %s the gate = %v, want it to go by the list", what, err)
 		}
+	}
+}
+
+func TestRemoveCountsAnEvacuatedVoterWhoseIncusAnswers(t *testing.T) {
+	names := []string{"node-1", "node-2", "node-3", "node-4", "node-5"}
+	majority := "the database keeps a majority without node-1"
+	short := "without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3"
+
+	// evacuated is five voters with node-1 lost, and node-4 and node-5 evacuated, each with the entry n in the cluster's part.
+	evacuated := func(n cluster.Node) *model.Cluster {
+		c := formed(nodes(5), names...)
+		for _, name := range names {
+			m := c.Members[name]
+			m.Roles = []string{"database"}
+			c.Members[name] = m
+		}
+
+		lost(c, "node-1")
+
+		for _, name := range []string{"node-4", "node-5"} {
+			memberAs(c, name, cluster.Evacuated, n.Answers)
+			cluster.From(c).Nodes[name] = n
+		}
+
+		return c
+	}
+
+	c := evacuated(cluster.Node{Answers: true, Clustered: true})
+
+	err := gateOf(t, removePlan(c, "node-1"), majority)(c)
+	if err != nil {
+		t.Errorf("with the Incus of node-4 and node-5 answering the gate = %v, want it to hold", err)
+	}
+
+	// As through one forwarded port, which leads to no member's own address.
+	forwarded := evacuated(cluster.Node{})
+	for _, name := range names {
+		memberAs(forwarded, name, forwarded.Members[name].Status, false)
+	}
+
+	for what, c := range map[string]*model.Cluster{
+		"an unread Incus":             evacuated(cluster.Node{Answers: true, Unread: "the read: context deadline exceeded"}),
+		"an Incus that isn't formed":  evacuated(cluster.Node{Answers: true}),
+		"no member's address answers": forwarded,
+	} {
+		t.Run(what, func(t *testing.T) {
+			requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), short)
+		})
 	}
 }
 
@@ -236,6 +286,18 @@ func TestRemoveNotesWhatItDeletes(t *testing.T) {
 	}
 }
 
+func TestRemoveNotesAnInstanceWhoseVolumesWereNotListed(t *testing.T) {
+	c := withInstances(lost(voters(), "node-1"), on("app", "node-1"))
+	requireNames(t, "notes with every volume listed", removePlan(c, "node-1").Notes()[1:], []string{"default/app has no volume"})
+
+	cluster.From(c).VolumesUnread = "pool data: GET volumes: context deadline exceeded"
+	notes := removePlan(c, "node-1").Notes()
+
+	if !slices.Contains(notes, "default/app: whether its data is kept isn't known") || slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, "has no volume") }) {
+		t.Fatalf("with a volume list failed the notes are %q, want default/app's data unknown and no note of no volume", notes)
+	}
+}
+
 func TestRemoveNotesAnUntriedFallback(t *testing.T) {
 	want := "IncusOS on node-1 couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
 
@@ -247,11 +309,29 @@ func TestRemoveNotesAnUntriedFallback(t *testing.T) {
 		t.Fatalf("on a real cluster with no listener's port reported the notes are %q, want first %q", notes, want)
 	}
 
-	changeNode(c, "node-2", func(n *incusos.Node) { n.Fallback.Address = ":8445" })
+	changeNode(c, "node-1", func(n *incusos.Node) { n.FallbackTried = []int{8445} })
+
+	one := "IncusOS on node-1 was tried on its fallback listener at the port that other nodes report, 8445, and nothing answered. Its own port isn't known. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
 
 	notes = removePlan(c, "node-1").Notes()
-	if slices.Contains(notes, want) {
-		t.Fatalf("with node-2 reporting its listener's port the notes are %q, want none about an untried listener", notes)
+	if len(notes) == 0 || notes[0] != one {
+		t.Fatalf("with node-1 tried on the one port of others the notes are %q, want first %q", notes, one)
+	}
+
+	changeNode(c, "node-1", func(n *incusos.Node) { n.FallbackTried = []int{8445, 9443} })
+
+	tried := "IncusOS on node-1 was tried on its fallback listener at the ports that other nodes report, 8445 and 9443, and nothing answered. Its own port isn't known. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
+
+	notes = removePlan(c, "node-1").Notes()
+	if len(notes) == 0 || notes[0] != tried {
+		t.Fatalf("with node-1 tried on the ports of others the notes are %q, want first %q", notes, tried)
+	}
+
+	changeNode(c, "node-1", func(n *incusos.Node) { n.Fallback.Address, n.FallbackTried = "10.0.0.11:8445", nil })
+
+	notes = removePlan(c, "node-1").Notes()
+	if slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, "fallback listener") }) {
+		t.Fatalf("with node-1's own listener's port known the notes are %q, want none about a listener", notes)
 	}
 
 	notes = removePlan(lost(voters(), "node-1"), "node-1").Notes()
@@ -407,4 +487,58 @@ func TestRepointTheRemote(t *testing.T) {
 
 	a, _ := action(&module.Target{Name: "home"})
 	requireFails(t, step.Do(t.Context(), a), "configuration")
+}
+
+func TestRepointLeavesAGlobalRemote(t *testing.T) {
+	system := t.TempDir()
+	t.Setenv("INCUS_GLOBAL_CONF", system)
+
+	c := lost(voters(), "node-1")
+	incusos.From(c).Virtual = false
+
+	for i, name := range []string{"node-1", "node-2", "node-3"} {
+		c.Nodes[name] = model.Node{Address: fmt.Sprintf("10.0.0.1%d:8443", i+1)}
+	}
+
+	step := stepOf(t, removePlan(c, "node-1"), "repoint the client's remote off node-1")
+
+	global := filepath.Join(system, "config.yml")
+	path := filepath.Join(t.TempDir(), "config.yml")
+	left := "remote home is system-wide, in " + global + ", so it is left as it is. It still has https://10.0.0.11:8443"
+	take := ". Take https://10.0.0.11:8443 out of the remote in " + global
+	first := left + " as its first address, so the incus client tries https://10.0.0.11:8443 first and walks past it, and so do the scripts and the tofu that Virga starts with the remote" + take
+	later := left + ", which the incus client tries only when no address before it answers" + take
+
+	for _, tc := range []struct {
+		addr, want string
+	}{
+		{"https://10.0.0.11:8443,https://10.0.0.12:8443", first},
+		{"https://10.0.0.12:8443,https://10.0.0.11:8443", later},
+		{"https://10.0.0.12:8443", "remote home is system-wide, in " + global + ", and doesn't name https://10.0.0.11:8443, so it is left as it is"},
+	} {
+		contents := map[string]string{
+			global: "remotes:\n  home:\n    addr: " + tc.addr + "\n",
+			path:   "remotes:\n  other:\n    addr: https://10.0.0.11:8443\n",
+		}
+
+		for file, content := range contents {
+			writeConfig(t, file, content)
+		}
+
+		a, got := action(&module.Target{Name: "home", Config: path})
+
+		err := step.Do(t.Context(), a)
+		if err != nil {
+			t.Fatalf("Do with the global home at %s: %v", tc.addr, err)
+		}
+
+		requireNames(t, "lines said with the global home at "+tc.addr, got.said, []string{tc.want})
+
+		for file, content := range contents {
+			data, err := os.ReadFile(file)
+			if err != nil || string(data) != content {
+				t.Fatalf("with the global home at %s the file %s is %q, %v, want it unchanged", tc.addr, file, data, err)
+			}
+		}
+	}
 }

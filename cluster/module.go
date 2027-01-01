@@ -644,6 +644,7 @@ func instanceFrom(i api.Instance) Instance {
 		Autostart:           i.ExpandedConfig["boot.autostart"],
 		HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
 		LastUsed:            i.LastUsedAt,
+		ConfigUnread:        len(i.Config) == 0 && len(i.ExpandedConfig) == 0,
 	}
 }
 

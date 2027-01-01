@@ -16,17 +16,36 @@ The stages are built in this order, each with a plan of its own. 13c and 13d nee
 
 ## Phase 13a: the removal is exact
 
+This stage is built, and [cluster](2026-12-29-module-cluster-design.md), [incusos](2026-12-29-module-incusos-design.md), [Real clusters](2026-12-29-real-clusters-design.md) and [Environments](2026-12-29-environments-design.md) have what it brought. The problem below is that of a Virga without the stage, and "today" in this section means the same Virga.
+
 **Delivers:** fixes to the removal and to what leads to it:
 
 - **The note on an untried fallback listener is exact.** The incusos node says which of its listeners were tried. In a cluster where the others' listeners have fixed ports and the lost member's a random one, the member is tried only on the others' ports and no note says its own wasn't. The note and the gate are the only guards before a forced removal. A decide test on a model with mixed ports.
+  - `incusos.FallbackUntried` is true today only when no node reports a port. It becomes true whenever the member's own port isn't known and nothing answered for the member, also when other nodes report ports.
+  - The note names the ports that were tried on the member's host, and says that the member's own port isn't known.
 - **An instance whose volume list failed doesn't read `has no volume`.** On a dead member its pools come from the volume lists alone, [cluster](2026-12-29-module-cluster-design.md), so with none listed and a list failed, whether its data is kept isn't known, and its line says so. A decide test of such an instance.
+  - The line is the one for an instance whose pools weren't read, when the instance has no pool and `VolumesUnread` isn't empty.
 - **A module's connection reaches a member that answers.** `Target.Cluster` tries the remote's addresses in order, so a module read after the core waits out a stalled first address, about 5 seconds each on a real cluster. A test whose first address hangs.
+  - The target remembers the address that answered last, and `Target.Cluster` tries that address first. Two other ways were weighed. A race of all the addresses on each call opens a connection to every member for each read. A connection that the core hands to each module changes the module API.
+  - The address is tried first only while it is among the candidates of the call: `Entries`, or the members online in an environment. So after a removal or a repoint a remembered address that is gone costs nothing.
+  - One run has one target, and each observation and each `Target.To` copies it. The modules observe at the same time. So the memory is one value behind a pointer that every copy shares, and it is safe for parallel reads and writes. `module.Observe` makes it on the run's target before it copies the target.
+  - The core seeds the memory. It reads every candidate at once and takes the first that answers as a member, so it knows that address, and the first module read doesn't stall either. This changes no module API.
+  - A target that no observation used has no memory, and `Target.Cluster` tries its addresses in order as before.
 - **The repoint leaves a system-wide remote alone and says so.** The client's save drops a remote from the global configuration, while the step says it repointed it. A test with a global remote.
+  - The step saves nothing for such a remote.
+  - The remote still has the removed member's address. Virga's own module reads start at the server that answered last, so the cost is with the incus client and with the scripts and the tofu that Virga starts with the remote. The incus client stops at the first address that works, so it walks past the removed member's address when that one is first. The step's output names that cost, the address, and the file of the system-wide configuration to take it out of.
 - **The majority gate counts an `Evacuated` voter that answers.** It counts only `Online` voters, so a live evacuated one counts as missing, which errs safe. A decide test.
+  - A dead member keeps `Evacuated`, so the status alone doesn't count. The gate guards a forced removal, and to count a voter that isn't alive is the unsafe side.
+  - The voter counts when its own Incus answered at its address and says that it is in a cluster: `Answers` is true, `Unread` is empty and `Clustered` is true in the cluster module's part. An accepted connection alone doesn't count. The code reads `Clustered` for such a member: `observeNode` asks every node of the model for `GET /1.0` at its own address once the address accepts a connection, whatever the member's status.
+  - Where no member's address is asked, as through one forwarded port, an `Evacuated` voter stays uncounted.
 - **`virga env start` refuses before the power-on when a lost node is still a member.** The environment knows its lost nodes, and the observation its gates wait on shows which of them are members. Waiting out poweron's 15 minutes for one tells the person nothing new, and leaves an unfinished poweron that `virga operation abandon` has to clear before `virga cluster remove` can run, [Environments](2026-12-29-environments-design.md). The start refuses once that observation shows a lost member, with exit code 1 since its machines are started, and names `virga cluster remove <node> --env <env>`. A second `virga env start` then runs the poweron. Its help says the same. A test with a lost member: the start refuses at its first observation of the cluster, leaves no unfinished operation, and starts once the member is removed.
+  - The start first asks each node whether the nodes are a cluster, and that answer has no list of the members. Its first observation of the cluster is the first round of the wait for the power-on's gates. The refusal ends that wait at once, before the operation starts, so no operation is recorded.
+  - The exit code follows the rule that the start has today: 1 when the start started a machine, and 2 when every machine ran already and nothing changed.
 - **The model marks what it lacks for an instance on a member that can't be reached.** Incus lists it without its config, [cluster](2026-12-29-module-cluster-design.md), so its `cluster.evacuate` and boot priorities are empty. Nothing reads them for such an instance yet, and a module's removal part that does would take the empty value for a default. A decide test on a recorded model with a dead member reads the mark.
+  - The mark is the field `ConfigUnread` of `cluster.Instance`. It is true when Incus gave no config at all for the instance.
+  - The status `Error` isn't the test. Incus builds the entry of such an instance with the name, the project, the type, the location and the status `Error` only, but an instance that Incus read can have that status too. An instance that Incus read always has `volatile` keys, so an absent config is the sign. The comment of the field gives this reason.
 
-**Proven by:** the tests these items name, and the areas `cluster` and `env`.
+**Proven by:** the tests these items name, and the areas `cluster` and `env`. `just test system cluster env` passed, 20 of 20 tests. With two environments at once it took 29 minutes, of which `cluster` took 26 minutes and `env` 7 minutes. The run had the new test `TestClusterStartRefusesALostMember`. An earlier run of `TestClusterRemoveAndRejoin` alone, with `VIRGA_RECORD` set, recorded `test/models/lost.json` and `removed.json` again.
 
 ## Phase 13b: a node of a plain cluster is replaced
 

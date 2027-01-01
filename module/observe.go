@@ -46,6 +46,10 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 		return nil, err
 	}
 
+	if t.answered == nil {
+		t.answered = &answered{}
+	}
+
 	observed := *t
 	observed.silent = newSilence()
 
@@ -158,6 +162,7 @@ func (t *Target) readCore(ctx context.Context) (c *model.Cluster, member string,
 		r := <-ended
 		if r.err == nil && r.server.Environment.ServerClustered {
 			t.setCluster(c, r.candidate, r.server, r.members)
+			t.answered.note(r.candidate)
 
 			return c, r.server.Environment.ServerName, nil
 		}
@@ -213,7 +218,7 @@ func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, er
 		}
 	}
 
-	known := t.Earlier != nil && !slices.ContainsFunc(reasons, answered)
+	known := t.Earlier != nil && !slices.ContainsFunc(reasons, afterAnswer)
 
 	if t.Earlier != nil && t.Earlier.Server != nil && c.MembersUnread != "" {
 		err := t.sameCluster(reads, t.Earlier.Server.Fingerprint)
@@ -270,8 +275,8 @@ func (u unanswered) Unwrap() error {
 	return u.err
 }
 
-// answered reports whether err, a candidate's, came after an answer from it.
-func answered(err error) bool {
+// afterAnswer reports whether err, a candidate's, came after an answer from it.
+func afterAnswer(err error) bool {
 	_, ok := errors.AsType[unanswered](err)
 
 	return !ok

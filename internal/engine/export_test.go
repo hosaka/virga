@@ -180,7 +180,7 @@ func CheckNoneLost(name string, lost []string) error {
 
 // OperateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q on the environment lab planned from the model they held on.
 func (r *Run) OperateOnceGatesHold(ctx context.Context, q Request, deadline time.Duration) error {
-	return r.operateOnceGatesHold(ctx, &env.Env{Name: "lab"}, q, deadline)
+	return r.operateOnceGatesHold(ctx, &env.Env{Name: "lab"}, nil, q, deadline)
 }
 
 // SetWaitInterval sets how often Records.Wait reads a record, for the rest of the test.

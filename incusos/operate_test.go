@@ -45,6 +45,7 @@ type lab struct {
 	staged    map[string]string
 	picked    map[string]string // what it boots in place of the staged one, "" for that
 	checked   map[string]time.Time
+	changes   []string    // of a member's state, in the order they were asked for, each as its action and, with one, its mode
 	starting  bool        // whether node-2 isn't ready yet once it has booted again
 	listed    func() bool // whether the member that is asked gives the list of the members
 	evacuated func()      // as node-2's evacuation ends
@@ -212,6 +213,11 @@ func (l *lab) serveState(n *fake.Node, member string) {
 		if err != nil {
 			return http.StatusBadRequest, err.Error()
 		}
+
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		l.changes = append(l.changes, strings.TrimSpace(post.Action+" "+post.Mode))
 
 		return http.StatusAccepted, api.Operation{ID: post.Action + "-" + member, Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
 	})
@@ -430,13 +436,13 @@ func TestReadmit(t *testing.T) {
 	requireFails(t, err, "step a after the restore of node-2: not in sync")
 
 	sent := []string{"evacuate", "restore skip", "restore"}
-	requireNames(t, "member state changes", memberStates(t, l.nodes), sent)
+	requireNames(t, "member state changes", l.changes, sent)
 
 	failure = nil
 
 	_, err = l.reboot(t, r.ID)
 	requireHolds(t, "the resume", err)
-	requireNames(t, "member state changes once it is resumed", memberStates(t, l.nodes), sent)
+	requireNames(t, "member state changes once it is resumed", l.changes, sent)
 }
 
 func TestARebootNeedsTheListRightBefore(t *testing.T) {
@@ -515,11 +521,6 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	_, err = l.reboot(t, "")
 	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("another reboot of node-2 = %v, want it refused with %q", err, want)
-	}
-
-	_, err = l.operate(t, "cluster.remove", remove, "")
-	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), "a majority needs 2") {
-		t.Fatalf("the removal of node-3 before the restore = %v, want it refused for the majority", err)
 	}
 
 	a := plan.Action{Target: l.target(), Say: func(string) {}}
@@ -604,9 +605,11 @@ func TestARebootStoppedBeforeTheRestoreGoesOn(t *testing.T) {
 
 func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
 	l := newLab(t, false)
-	l.nodes[0].HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
-		return http.StatusBadRequest, "no member can take the instances"
-	})
+	for _, n := range l.nodes {
+		n.HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
+			return http.StatusBadRequest, "no member can take the instances"
+		})
+	}
 
 	r, err := l.reboot(t, "")
 	if err == nil || !strings.Contains(err.Error(), "no member can take the instances") {

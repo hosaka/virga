@@ -49,6 +49,25 @@ func requireDone(t *testing.T, p *plan.Plan, c *model.Cluster) {
 	}
 }
 
+func TestALostMembersInstanceIsMarked(t *testing.T) {
+	lost := 0
+
+	for _, i := range cluster.From(recorded(t, "lost.json")).Instances {
+		onLost := i.Member == "node-1"
+		if i.ConfigUnread != onLost {
+			t.Fatalf("%s on %s has ConfigUnread %t, want %t", i.Name, i.Member, i.ConfigUnread, onLost)
+		}
+
+		if onLost {
+			lost++
+		}
+	}
+
+	if lost == 0 {
+		t.Fatal("lost.json has no instance on node-1")
+	}
+}
+
 func TestDecideOnRecordedModels(t *testing.T) {
 	installed := recorded(t, "three-installed.json")
 

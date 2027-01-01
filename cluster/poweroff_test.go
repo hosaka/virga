@@ -620,16 +620,16 @@ func TestReadInError(t *testing.T) {
 
 // withBrokenApp gives h's cluster the app x beside a on node-1, which Incus refuses to stop cleanly. forced answers a forced stop of x, and x answers a GET of x.
 func withBrokenApp(h *named, forced, x func() (int, any)) {
-	for _, node := range h.nodes {
-		a := func() api.Instance {
-			status := api.Running
-			if len(node.Bodies("/1.0/instances/a/state")) > 0 {
-				status = api.Stopped
-			}
-
-			return api.Instance{Name: "a", Project: "default", Type: "container", Location: "node-1", Status: status.String()}
+	a := func() api.Instance {
+		status := api.Running
+		if h.changes("a") > 0 {
+			status = api.Stopped
 		}
 
+		return api.Instance{Name: "a", Project: "default", Type: "container", Location: "node-1", Status: status.String()}
+	}
+
+	for _, node := range h.nodes {
 		node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) {
 			_, now := x()
 
@@ -711,7 +711,7 @@ func TestAPowerOffPassesOverAnAppThatIsBroken(t *testing.T) {
 			t.Fatalf("x %s: Operate() = %v, want done:\n%s", tc.name, err, out)
 		}
 
-		if strings.Contains(out, passed) != tc.passed || !tried.Load() || len(h.nodes[0].Bodies("/1.0/instances/a/state")) == 0 {
+		if strings.Contains(out, passed) != tc.passed || !tried.Load() || h.changes("a") == 0 {
 			t.Fatalf("x %s: want the line %q: %t, a forced stop of x and a stop of a:\n%s", tc.name, passed, tc.passed, out)
 		}
 	}
@@ -761,12 +761,12 @@ func TestAResumeTriesTheStopOfAnAppPassedOverAgain(t *testing.T) {
 	_, id, err := h.powerOff(t, "")
 	requireFails(t, err, "step power off node-1", "boom")
 
-	tries := len(h.nodes[0].Bodies("/1.0/instances/x/state"))
+	tries := h.changes("x")
 	h.poweredOff["node-1"] = stops(h.nodes[0])
 
 	out, _, err := h.powerOff(t, id)
 
-	after := len(h.nodes[0].Bodies("/1.0/instances/x/state"))
+	after := h.changes("x")
 	if err != nil || !strings.Contains(out, "operation "+id+": done") || tries != 2 || after != 4 {
 		t.Fatalf("the resume = %v after %d stops of x, then %d, want done after 2, then 4:\n%s", err, tries, after, out)
 	}
@@ -1136,6 +1136,16 @@ func newNamed(t *testing.T, n int) *named {
 	}
 
 	return h
+}
+
+// changes is how many changes of the state of the instance name the members were asked for.
+func (h *named) changes(name string) int {
+	asked := 0
+	for _, node := range h.nodes {
+		asked += len(node.Bodies("/1.0/instances/" + name + "/state"))
+	}
+
+	return asked
 }
 
 // asEnv is an environment's target with target's entries as node-1, node-2 and on.

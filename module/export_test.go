@@ -25,3 +25,9 @@ func SetNodeProxy(t *testing.T, address string) {
 func Silenced(next http.RoundTripper) http.RoundTripper {
 	return newSilence().wrap(next)
 }
+
+// NoteAnswered has the server at address, a URL, as the one that answered target last.
+func NoteAnswered(target *Target, address string) {
+	target.answered = &answered{}
+	target.answered.note(address)
+}

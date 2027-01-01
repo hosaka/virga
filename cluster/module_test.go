@@ -461,6 +461,27 @@ func TestObserveReadsLastUsed(t *testing.T) {
 	}
 }
 
+func TestObserveMarksAnInstanceWithoutItsConfig(t *testing.T) {
+	nodes := threeMembers(t)
+
+	for _, n := range nodes {
+		n.Handle("/1.0/instances", []api.Instance{
+			{Name: "gone", Project: "default", Status: "Error", Location: "node-1"},
+			{Name: "broken", Project: "default", Status: "Error", Location: "node-2", ExpandedConfig: map[string]string{"volatile.uuid": "x"}},
+		})
+	}
+
+	unread := map[string]bool{}
+	for _, i := range cluster.From(observe(t, envTarget(t, nodes))).Instances {
+		unread[i.Name] = i.ConfigUnread
+	}
+
+	want := map[string]bool{"gone": true, "broken": false}
+	if !reflect.DeepEqual(unread, want) {
+		t.Fatalf("the config is unread on %v, want %v", unread, want)
+	}
+}
+
 func TestReadPoolsAndDrivers(t *testing.T) {
 	node := fake.NewNode(t)
 	s := server("node-1", true)
@@ -680,7 +701,7 @@ func TestReads(t *testing.T) {
 func TestObserveReadsAnInstancesNetworks(t *testing.T) {
 	nodes := threeMembers(t)
 	// Incus gives the devices of an instance's profiles among its expanded ones.
-	nodes[0].Handle("/1.0/instances", []api.Instance{{
+	instances := []api.Instance{{
 		Name:     "web",
 		Project:  "default",
 		Location: "node-1",
@@ -694,7 +715,11 @@ func TestObserveReadsAnInstancesNetworks(t *testing.T) {
 			"eth1": {"type": "nic", "network": "lan"},
 			"eth2": {"type": "nic", "nictype": "bridged", "parent": "br0"},
 		},
-	}})
+	}}
+
+	for _, n := range nodes {
+		n.Handle("/1.0/instances", instances)
+	}
 
 	got := cluster.From(observe(t, envTarget(t, nodes))).Instances
 	if len(got) != 1 || !slices.Equal(got[0].Networks, []string{"apps", "lan"}) {
@@ -704,13 +729,17 @@ func TestObserveReadsAnInstancesNetworks(t *testing.T) {
 
 func TestObserveReadsThePhysicalNetworks(t *testing.T) {
 	nodes := threeMembers(t)
-	nodes[0].Handle("/1.0/networks", []api.Network{
+	networks := []api.Network{
 		{Name: "uplink", Type: "physical", Managed: true},
 		{Name: "incusbr0", Type: "bridge", Managed: true},
 		{Name: "dmz", Type: "physical", Managed: true},
 		// As Incus lists a network card of the member.
 		{Name: "enp5s0", Type: "physical"},
-	})
+	}
+
+	for _, n := range nodes {
+		n.Handle("/1.0/networks", networks)
+	}
 
 	got := cluster.From(observe(t, envTarget(t, nodes)))
 	if got.NetworksUnread != "" || !slices.Equal(got.PhysicalNetworks, []string{"dmz", "uplink"}) {

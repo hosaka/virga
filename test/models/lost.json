@@ -67,11 +67,11 @@
     "server": {
       "version": "7.8",
       "config": {
-        "cluster.https_address": "10.171.0.13:8443",
+        "cluster.https_address": "10.171.0.12:8443",
         "core.https_address": ":8443"
       },
-      "address": "10.171.0.13:8443",
-      "fingerprint": "c8352cce659276e6a045b08f6ec8943720583bb3ea1c7f86e6ef4387e8b8e921"
+      "address": "10.171.0.12:8443",
+      "fingerprint": "23a49b90bb744572c2e2ce5f32a56e0917ee12a6f84bafaaa113767187307f6c"
     },
     "members": {
       "node-1": {
@@ -80,7 +80,7 @@
           "database"
         ],
         "status": "Offline",
-        "message": "No heartbeat for 58s (2026-12-30 12:38:38 +0000)",
+        "message": "No heartbeat for 1m0s (2026-12-31 16:56:20 +0000)",
         "architecture": "x86_64",
         "failure_domain": "default",
         "groups": [
@@ -90,6 +90,7 @@
       "node-2": {
         "address": "10.171.0.12:8443",
         "roles": [
+          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -103,7 +104,6 @@
       "node-3": {
         "address": "10.171.0.13:8443",
         "roles": [
-          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -143,6 +143,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
+        "config_unread": true,
         "last_used": "0001-01-01T00:00:00Z",
         "pools": [
           "data"
@@ -159,7 +160,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T12:37:13.049168602Z",
+        "last_used": "2026-12-31T16:55:06.30252529Z",
         "pools": [
           "data"
         ],
@@ -211,28 +212,28 @@
       {
         "name": "node-1",
         "type": "server",
-        "fingerprint": "7f8266a4eb08ddef5e8c6b5365ba69110203d78a7a013391d7daf4d0c188fcb2"
+        "fingerprint": "712af2ad71592af6d7bd0b15aa8d34885cb3340d6c1c3c1e2745e2b199eccd11"
       },
       {
         "name": "node-2",
         "type": "server",
-        "fingerprint": "ea10374784c87f2b8a0046103480e622068bb3ec0b42aa6000d3efc3f420bdd9"
+        "fingerprint": "b1a242643b7fb6b8385cbb5f2ce8524b6835dc4ac00d4ce49389e57ad701da0e"
       },
       {
         "name": "node-3",
         "type": "server",
-        "fingerprint": "d70f8a25157fd38ac0ae839d9ff9785b048f2ecacbf54b493305e4bebf9f0c7e"
+        "fingerprint": "0267b0c85846e8863c8caa1cade95a1f2cfba44e4c67044f865544fa0df350cd"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "7228da4fadd764e62f20758298409e6aa26cf1731dea897f2e6fe03a46eb3760"
+        "fingerprint": "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c"
       }
     ]
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "7228da4fadd764e62f20758298409e6aa26cf1731dea897f2e6fe03a46eb3760",
+    "client_fingerprint": "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c",
     "nodes": {
       "node-1": {
         "unread": "GET /1.0/system/update: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, member 10.171.0.12:8443: 503 Service Unavailable Cluster member \"node-1\" is offline, member 10.171.0.13:8443: 503 Service Unavailable Cluster member \"node-1\" is offline, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",
@@ -275,10 +276,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 166,
-        "booted": "2026-12-30T12:36:50Z",
+        "uptime": 160,
+        "booted": "2026-12-31T16:54:40Z",
         "boot_spread": 2,
-        "boot_id": "562e6d19e13f4dfba240b14aac9464b3",
+        "boot_id": "97bf0d1c2a384b40a0649527f022a81a",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -291,7 +292,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:35277/os"
+            "server_url": "http://10.171.0.1:41681/os"
           }
         },
         "applications": {
@@ -344,7 +345,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "7228da4fadd764e62f20758298409e6aa26cf1731dea897f2e6fe03a46eb3760"
+            "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c"
           ]
         }
       },
@@ -353,10 +354,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 166,
-        "booted": "2026-12-30T12:36:50Z",
+        "uptime": 160,
+        "booted": "2026-12-31T16:54:40Z",
         "boot_spread": 2,
-        "boot_id": "4a675d10374a46b2bc404dc81e94ef55",
+        "boot_id": "e9577109485b45d2afe14c8d7f4bf1ef",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -369,7 +370,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:35277/os"
+            "server_url": "http://10.171.0.1:41681/os"
           }
         },
         "applications": {
@@ -393,6 +394,14 @@
         ],
         "pools": [
           {
+            "name": "local",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
+            ],
+            "volumes": null
+          },
+          {
             "name": "data",
             "type": "zfs-raid0",
             "drives": [
@@ -401,14 +410,6 @@
             "volumes": [
               "incus"
             ]
-          },
-          {
-            "name": "local",
-            "type": "zfs-raid0",
-            "drives": [
-              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
-            ],
-            "volumes": null
           }
         ],
         "security": {
@@ -422,7 +423,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "7228da4fadd764e62f20758298409e6aa26cf1731dea897f2e6fe03a46eb3760"
+            "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c"
           ]
         }
       }
