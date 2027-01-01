@@ -819,6 +819,10 @@ func TestPoolsAreReadWhenAParentIsSlow(t *testing.T) {
 			t.Errorf("on %s the parent is unread %q and the pool %+v, want the parent alone unread", member, why, s.Pools["data"][member])
 		}
 	}
+
+	if !slices.Equal(s.PhysicalNetworks, []string{"uplink"}) || s.NetworksUnread != "" || s.Unread != "" {
+		t.Errorf("the physical networks are %q, unread %q, and the lists unread %q, want uplink and both read", s.PhysicalNetworks, s.NetworksUnread, s.Unread)
+	}
 }
 
 func TestClusterSeedsGiveEachParentOnce(t *testing.T) {
