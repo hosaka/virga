@@ -55,11 +55,20 @@ func Start(ctx context.Context, e *env.Env, node string) error {
 	return e.SetLost(without(lost, node))
 }
 
-// Reinstall installs node again from its empty snapshot with its data drives as they were, and it is no longer lost. It installs the release the other nodes run, which becomes the environment's, and changes nothing while they run more than one.
+// Reinstall installs node again from its empty snapshot with its data drives as they were, and it is no longer lost. It installs the release the other nodes run, which becomes the environment's, and changes nothing while they run more than one, or when node would get another interface's name than the environment's.
 func Reinstall(ctx context.Context, e *env.Env, node string, o install.Options) error {
 	err := check(e, node)
 	if err != nil {
 		return err
+	}
+
+	name, err := install.Interface(e, node, o.Modules)
+	if err != nil {
+		return err
+	}
+
+	if name != e.Interface {
+		return fmt.Errorf("%s would be installed with the interface %s, and the environment's nodes have %s. Build the environment again", node, name, e.Interface)
 	}
 
 	others, err := install.Running(ctx, e, o, node)
