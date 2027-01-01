@@ -138,8 +138,8 @@ func clearStep(c *model.Cluster, node, say string, members, own []string, byModu
 	}
 }
 
-// noShared ends what Virga says of the pools that a clear step deletes when it can't name them.
-const noShared = ". No pool on shared storage is deleted"
+// notDeleted ends what Virga says of the pools that a clear step deletes when it can't name them.
+const notDeleted = ". No pool on shared storage and no whole IncusOS pool is deleted"
 
 // clearSays is what the clear step of node says, with pools, the names of those that it deletes as far as the model has them.
 func clearSays(node string, pools []string) string {
@@ -149,7 +149,7 @@ func clearSays(node string, pools []string) string {
 	}
 
 	if len(pools) == 0 {
-		under += noShared
+		under += notDeleted
 	}
 
 	return fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>, and %s, with DELETE /1.0/storage-pools/<pool>. That destroys what is under %s", node, poolsToClear(node, pools), under)
@@ -159,7 +159,7 @@ func clearSays(node string, pools []string) string {
 func clearCaution(node string, pools []string) string {
 	caution := fmt.Sprintf("deletes %s, which destroys the data there", poolsToClear(node, pools))
 	if len(pools) == 0 {
-		caution += noShared
+		caution += notDeleted
 	}
 
 	return caution
@@ -249,7 +249,7 @@ func clearPools(srv incus.InstanceServer, node string, own []string, byModule ma
 	return nil
 }
 
-// inTheWay are the names of the pools to delete among pools, which are in node's own Incus: each that own has, byModule lacks, is on no shared storage by what driver tells, and nothing uses. It fails, without a name, with each pool that byModule has and each other one of own that must stay.
+// inTheWay are the names of the pools to delete among pools, which are in node's own Incus: each that own has, byModule lacks, is on no shared storage by what driver tells, is no whole pool, and nothing uses. It fails, without a name, with each pool that byModule has and each other one of own that must stay.
 func inTheWay(node string, pools []OwnPool, own []string, byModule map[string]string, driver func(name string) Driver) ([]string, error) {
 	var (
 		names []string
@@ -262,13 +262,15 @@ func inTheWay(node string, pools []OwnPool, own []string, byModule map[string]st
 			continue
 		}
 
-		shared := notShared(node, pool, driver(pool.Driver))
+		shared, whole := notShared(node, pool, driver(pool.Driver)), notWhole(node, pool)
 
 		switch {
 		case ofModule:
 			errs = append(errs, fmt.Errorf("%s's own Incus has the pool %s, which the %s module answers the join for. Virga doesn't delete it, since that can delete what the cluster has outside %s. Install %s again", node, pool.Name, answering, node, node))
 		case shared != nil:
 			errs = append(errs, shared)
+		case whole != nil:
+			errs = append(errs, whole)
 		case len(pool.UsedBy) > 0:
 			errs = append(errs, poolInUse(node, pool))
 		default:
@@ -291,6 +293,18 @@ func notShared(node string, pool OwnPool, d Driver) error {
 		return fmt.Errorf("%s's own Incus has the pool %s, which has the driver %s. Virga doesn't delete it, since that can delete what the cluster has outside %s. Install %s again", node, pool.Name, pool.Driver, node, node)
 	case !d.Listed:
 		return fmt.Errorf("%s's own Incus has the pool %s, which has the driver %s, and Virga can't tell whether its deletion stays on %s. Install %s again", node, pool.Name, pool.Driver, node, node)
+	}
+
+	return nil
+}
+
+// notWhole holds when pool has a source that isn't a whole zfs pool, which Incus would destroy with pool and no step makes again.
+func notWhole(node string, pool OwnPool) error {
+	switch {
+	case pool.Source == "":
+		return fmt.Errorf("%s's own Incus has the pool %s, and Virga can't tell what its source is. Install %s again", node, pool.Name, node)
+	case pool.Driver == "zfs" && !strings.Contains(pool.Source, "/"):
+		return fmt.Errorf("%s's own Incus has the pool %s, whose source is the whole pool %s. Virga doesn't delete it, since nothing makes that pool again. Install %s again", node, pool.Name, pool.Source, node)
 	}
 
 	return nil

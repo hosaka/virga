@@ -186,10 +186,10 @@ func takesPartInJoin(m module.Module) bool {
 // A storage pool in the node's own Incus is in the way of the join when it has
 // the name of a pool whose source Virga itself gives. Those are the pools of the
 // first and the third kind of keys above. The step deletes each such pool with
-// everything under it, whatever source it has. The step leaves every other pool
-// alone. It asks a member for the pools of the cluster when it runs, and leaves a
-// pool alone that the member lists as Pending or doesn't list. If the node is a
-// member already, the step deletes nothing.
+// everything under it. The step leaves every other pool alone. It asks a member
+// for the pools of the cluster when it runs, and leaves a pool alone that the
+// member lists as Pending or doesn't list. If the node is a member already, the
+// step deletes nothing.
 //
 // In each of these cases the join stops and the step deletes no pool:
 //
@@ -198,6 +198,9 @@ func takesPartInJoin(m module.Module) bool {
 //     what the cluster has outside the node.
 //   - One of them has a driver that a member doesn't list, so Virga can't tell
 //     whether it is remote. The step asks the member when it runs.
+//   - One of them has the driver zfs, and its source is a whole IncusOS pool.
+//     Its deletion destroys the IncusOS pool, and nothing makes that again.
+//   - One of them has no source that the step can read.
 //   - The node has a pool whose source a module returns.
 //
 // Join refuses the node when the cluster has a physical network whose parent
@@ -226,9 +229,12 @@ server certificate under the name, Virga deletes it.
 
 A join that failed can also leave storage pools in the node's own Incus, and they block
 the next join. Virga deletes each pool there that has the name of a pool that the join
-creates, with everything under it. It stops instead if something uses such a pool, if the
-pool belongs to another module, such as linstor, or if the pool is on shared storage, such
-as Ceph. It also stops if it can't tell whether the storage is shared.
+creates, with everything under it.
+
+Virga stops and deletes none of them if something uses such a pool, or if the pool belongs
+to another module, such as linstor. It does the same if the pool is on shared storage,
+such as Ceph, or takes up a whole IncusOS pool, which nothing makes again. If it can't
+tell where the pool is or whether its storage is shared, it stops too.
 
 The node gets its storage, then it joins. For each storage pool that the cluster has, the
 join gives the node a source, which says where the pool is on that node. If Incus lists a

@@ -251,6 +251,10 @@ type OwnPool struct {
 	// Driver is the name of the driver of the pool, such as "zfs".
 	Driver string `json:"driver"`
 
+	// Source is the source that the config of the pool has, such as
+	// "data/incus". It is "" when Virga can't read a source there.
+	Source string `json:"source,omitempty"`
+
 	// UsedBy has the URL of each thing that uses the pool, as Incus gives it,
 	// such as "/1.0/instances/web". It is empty when Incus knows of nothing
 	// that uses the pool. The storage under the pool can still hold data that

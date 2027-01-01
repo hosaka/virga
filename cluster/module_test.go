@@ -258,14 +258,14 @@ func TestObserveReadsTheOwnPoolsOfANodeThatIsNoMember(t *testing.T) {
 		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+3), false))
 	}
 
-	listPools(nodes[2], api.StoragePool{Name: "scratch", Driver: "dir"}, api.StoragePool{Name: "data", Driver: "zfs", UsedBy: []string{"/1.0/instances/web"}})
+	listPools(nodes[2], api.StoragePool{Name: "scratch", Driver: "dir"}, zfsPool("data", "/1.0/instances/web"))
 	nodes[3].HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
 	nodes[4].Handle("/1.0/storage-pools", []api.StoragePool{})
 
 	c := observe(t, envTarget(t, nodes))
 	s := cluster.From(c)
 
-	want := map[string][]cluster.OwnPool{"node-3": {{Name: "data", Driver: "zfs", UsedBy: []string{"/1.0/instances/web"}}, {Name: "scratch", Driver: "dir"}}, "node-5": {}}
+	want := map[string][]cluster.OwnPool{"node-3": {{Name: "data", Driver: "zfs", Source: "data/incus", UsedBy: []string{"/1.0/instances/web"}}, {Name: "scratch", Driver: "dir"}}, "node-5": {}}
 	if !reflect.DeepEqual(s.OwnPools, want) {
 		t.Fatalf("the own pools are %+v, want %+v", s.OwnPools, want)
 	}

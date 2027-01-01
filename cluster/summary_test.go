@@ -67,10 +67,10 @@ func TestTheSummaryOfAJoin(t *testing.T) {
 func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 	const (
 		joins   = "joins node-3 to the cluster of node-1"
-		general = "caution: deletes each unused pool in node-3's own Incus that the cluster module answers the join for, which destroys the data there. No pool on shared storage is deleted"
+		general = "caution: deletes each unused pool in node-3's own Incus that the cluster module answers the join for, which destroys the data there. No pool on shared storage and no whole IncusOS pool is deleted"
 	)
 
-	data, scratch := cluster.OwnPool{Name: "data", Driver: "zfs"}, cluster.OwnPool{Name: "scratch", Driver: "zfs"}
+	data, scratch := cluster.OwnPool{Name: "data", Driver: "zfs", Source: "data/incus"}, cluster.OwnPool{Name: "scratch", Driver: "zfs"}
 
 	for name, tc := range map[string]struct {
 		pools    []cluster.OwnPool // nil when they weren't read
@@ -80,10 +80,12 @@ func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 		want     []string
 	}{
 		"data and scratch":                                {pools: []cluster.OwnPool{data, scratch}, want: []string{joins, "caution: deletes the pool data in node-3's own Incus, which destroys the data there"}},
-		"data and local":                                  {pools: []cluster.OwnPool{data, {Name: "local", Driver: "zfs"}}, want: []string{joins, "caution: deletes the pools data and local in node-3's own Incus, which destroys the data there"}},
-		"data on linstor":                                 {pools: []cluster.OwnPool{{Name: "data", Driver: "linstor"}}, want: []string{joins}},
-		"data on a driver that the model lacks":           {pools: []cluster.OwnPool{{Name: "data", Driver: "dir"}}, want: []string{joins, general}},
-		"data in use on that driver":                      {pools: []cluster.OwnPool{{Name: "data", Driver: "dir", UsedBy: []string{"/1.0/instances/web"}}}, want: []string{joins}},
+		"data and local":                                  {pools: []cluster.OwnPool{data, {Name: "local", Driver: "zfs", Source: "local/incus"}}, want: []string{joins, "caution: deletes the pools data and local in node-3's own Incus, which destroys the data there"}},
+		"data on linstor":                                 {pools: []cluster.OwnPool{{Name: "data", Driver: "linstor", Source: "data"}}, want: []string{joins}},
+		"data on a driver that the model lacks":           {pools: []cluster.OwnPool{{Name: "data", Driver: "dir", Source: "/srv/data"}}, want: []string{joins, general}},
+		"data in use on that driver":                      {pools: []cluster.OwnPool{{Name: "data", Driver: "dir", Source: "/srv/data", UsedBy: []string{"/1.0/instances/web"}}}, want: []string{joins}},
+		"data on a whole pool":                            {pools: []cluster.OwnPool{{Name: "data", Driver: "zfs", Source: "data"}}, want: []string{joins}},
+		"data without a source":                           {pools: []cluster.OwnPool{{Name: "data", Driver: "zfs"}}, want: []string{joins}},
 		"scratch alone":                                   {pools: []cluster.OwnPool{scratch}, want: []string{joins}},
 		"pools that weren't read":                         {want: []string{joins, general}},
 		"none before the failed join":                     {pools: []cluster.OwnPool{}, resumed: true, want: []string{joins, general}},

@@ -98,9 +98,12 @@ when every member can reach every other member.
 
 A join that failed can leave storage pools in the node's own Incus, and they block the
 next join. Before a node joins, Virga deletes each pool there that has the name of a pool
-that the join creates, with everything under it. It stops instead if something uses such a
-pool, if the pool belongs to another module, such as linstor, or if the pool is on shared
-storage, such as Ceph. It also stops if it can't tell whether the storage is shared.
+that the join creates, with everything under it.
+
+Virga stops and deletes none of them if something uses such a pool, or if the pool belongs
+to another module, such as linstor. It does the same if the pool is on shared storage,
+such as Ceph, or takes up a whole IncusOS pool, which nothing makes again. If it can't
+tell where the pool is or whether its storage is shared, it stops too.
 
 Virga doesn't create a storage pool that has created_by: code in the topology. It prepares
 the storage of the pool on each node, and the code of your repository creates the Incus

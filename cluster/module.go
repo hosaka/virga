@@ -521,7 +521,7 @@ func readOwnPools(srv incus.InstanceServer) ([]OwnPool, error) {
 
 	pools := make([]OwnPool, 0, len(listed))
 	for _, pool := range listed {
-		pools = append(pools, OwnPool{Name: pool.Name, Driver: pool.Driver, UsedBy: pool.UsedBy})
+		pools = append(pools, OwnPool{Name: pool.Name, Driver: pool.Driver, Source: pool.Config["source"], UsedBy: pool.UsedBy})
 	}
 
 	slices.SortFunc(pools, func(a, b OwnPool) int { return strings.Compare(a.Name, b.Name) })
