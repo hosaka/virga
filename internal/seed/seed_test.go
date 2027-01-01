@@ -168,8 +168,8 @@ func TestSharedInterface(t *testing.T) {
 		want, fails string
 	}{
 		{[]string{"lan", "lan", "lan"}, "lan", ""},
-		{[]string{"br0", "br1", "br1"}, "", "the modules name the interface br0 for node-1 and br1 for node-2, and the nodes of a virtual environment have one name for it"},
-		{[]string{"uplink", "uplink", "br0"}, "", "the modules name the interface uplink for node-1 and br0 for node-3, and the nodes of a virtual environment have one name for it"},
+		{[]string{"br0", "br1", "br1"}, "", "the interface has the name br0 for node-1 and br1 for node-2, and the nodes of a virtual environment have one name for it"},
+		{[]string{"uplink", "uplink", "br0"}, "", "the interface has the name uplink for node-1 and br0 for node-3, and the nodes of a virtual environment have one name for it. uplink is the default name, which a node has when no module names its interface"},
 	} {
 		names := map[string]string{}
 		for i, n := range nodes {

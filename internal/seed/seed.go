@@ -31,6 +31,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
@@ -76,11 +77,20 @@ func SharedInterface(nodes []topology.Node, names map[string]string) (string, er
 
 	for _, n := range nodes {
 		if names[n.Name] != names[first] {
-			return "", fmt.Errorf("the modules name the interface %s for %s and %s for %s, and the nodes of a virtual environment have one name for it", names[first], first, names[n.Name], n.Name)
+			return "", fmt.Errorf("the interface has the name %s for %s and %s for %s, and the nodes of a virtual environment have one name for it%s", names[first], first, names[n.Name], n.Name, defaultText(names[first], names[n.Name]))
 		}
 	}
 
 	return names[first], nil
+}
+
+// defaultText says that DefaultInterface is the default name, when it is one of names.
+func defaultText(names ...string) string {
+	if !slices.Contains(names, DefaultInterface) {
+		return ""
+	}
+
+	return ". " + DefaultInterface + " is the default name, which a node has when no module names its interface"
 }
 
 // Node is what [Files] makes the seeds of a virtual node from.

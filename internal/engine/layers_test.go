@@ -706,7 +706,7 @@ func (onBridges) Seeds(_ *topology.Topology, node string) module.Seeds {
 }
 
 func TestAnInstallRefusesAnInterfaceThatDiffersByNode(t *testing.T) {
-	const want = "the modules name the interface br0 for node-1 and br1 for node-2, and the nodes of a virtual environment have one name for it"
+	const want = "the interface has the name br0 for node-1 and br1 for node-2, and the nodes of a virtual environment have one name for it"
 
 	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}, {name: node-2}]\n")
 	_, connected := hostOf(t, top, "202612151427", nil)
