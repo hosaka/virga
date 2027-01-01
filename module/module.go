@@ -302,8 +302,8 @@ type Seeder interface {
 }
 
 // SeedsOf returns what all of modules add to the seeds of node in the topology
-// t. It has the applications of every [Seeder] among modules, in the order of
-// modules and each application once.
+// t. It has the applications and the interfaces of every [Seeder] among
+// modules, in the order of modules and each name once.
 func SeedsOf(modules []Module, t *topology.Topology, node string) Seeds {
 	var all Seeds
 
