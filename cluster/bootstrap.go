@@ -96,6 +96,12 @@ creates the storage pools on it. Then the other nodes join in the order of the t
 as with virga cluster join. Each member has its name in the topology. The bootstrap ends
 when every member can reach every other member.
 
+A join that failed can leave storage pools in the node's own Incus, and they block the
+next join. Before a node joins, Virga deletes each pool there that has the name of a pool
+that the join creates, with everything under it. It stops instead if something uses such a
+pool, if the pool belongs to another module, such as linstor, or if the pool is on shared
+storage, such as Ceph. It also stops if it can't tell whether the storage is shared.
+
 Virga doesn't create a storage pool that has created_by: code in the topology. It prepares
 the storage of the pool on each node, and the code of your repository creates the Incus
 pool later.
