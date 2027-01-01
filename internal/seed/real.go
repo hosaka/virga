@@ -59,7 +59,7 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
 
 	missing := missingInterface(hardware.Network, more.Interfaces)
 	if missing != "" {
-		return nil, fmt.Errorf("%s: hardware.network has no interface, bond or VLAN named %s, which a module's section of the topology names", node, missing)
+		return nil, fmt.Errorf("%s: hardware.network has no interface, bond or VLAN named %s, which a module's section of the topology names, such as the parent of a network in the cluster section", node, missing)
 	}
 
 	names := realApplications(hardware.Applications, more.Applications)

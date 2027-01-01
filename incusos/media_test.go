@@ -194,7 +194,7 @@ func TestMediaRefuses(t *testing.T) {
 }
 
 func TestMediaRefusesANodeWithoutTheInterface(t *testing.T) {
-	const refused = "node-3: hardware.network has no interface, bond or VLAN named br0, which a module's section of the topology names"
+	const refused = "node-3: hardware.network has no interface, bond or VLAN named br0, which a module's section of the topology names, such as the parent of a network in the cluster section"
 
 	for _, tc := range []struct {
 		name    string
