@@ -80,7 +80,7 @@ func hasNetwork(s *State, network string) bool {
 	return slices.Contains(s.PhysicalNetworks, network) && networkStatus(s, network) == api.NetworkStatusCreated
 }
 
-// parentsOn holds when node has the parent of each network of s that the cluster has. It passes over a parent that wasn't read on node.
+// parentsOn holds when node has the parent of each network of s that the cluster has. A model without parents, as an earlier Virga recorded it, passes.
 func parentsOn(node string, s Settings) model.Check {
 	return func(c *model.Cluster) error {
 		state := From(c)
@@ -88,8 +88,17 @@ func parentsOn(node string, s Settings) model.Check {
 		var errs []error
 
 		for _, n := range s.Networks {
+			if !hasNetwork(state, n.Name) {
+				continue
+			}
+
 			parent, read := state.PhysicalParents[n.Name][node]
-			if read && parent != n.Parent && hasNetwork(state, n.Name) {
+			why, unread := state.ParentsUnread[n.Name][node]
+
+			switch {
+			case unread:
+				errs = append(errs, fmt.Errorf("network %s's parent on %s wasn't read: %s", n.Name, node, why))
+			case read && parent != n.Parent:
 				errs = append(errs, fmt.Errorf("network %s has the parent %s on %s, and the topology gives it %s. Set the parent on %s, or remove the member and install the node again", n.Name, parent, node, n.Parent, node))
 			}
 		}

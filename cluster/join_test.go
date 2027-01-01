@@ -1016,6 +1016,13 @@ func TestJoinHoldsTheNetworksParentOnTheNode(t *testing.T) {
 		"another parent on another member": {func(s *cluster.State) { s.PhysicalParents["uplink"]["node-2"] = "bond0" }, ""},
 		"a parent that wasn't read": {func(s *cluster.State) {
 			s.ParentsUnread = map[string]map[string]string{"uplink": {"node-1": "no route"}}
+		}, "network uplink's parent on node-1 wasn't read: no route"},
+		"a parent that wasn't read on another member": {func(s *cluster.State) {
+			s.PhysicalParents["uplink"]["node-1"] = "br0"
+			s.ParentsUnread = map[string]map[string]string{"uplink": {"node-2": "no route"}}
+		}, ""},
+		"an unread parent of a network that is Errored": {func(s *cluster.State) {
+			s.ParentsUnread, s.NetworkStatuses["uplink"] = map[string]map[string]string{"uplink": {"node-1": "no route"}}, api.NetworkStatusErrored
 		}, ""},
 		"no parents": {func(s *cluster.State) { s.PhysicalParents = nil }, ""},
 		"another parent of a network that is Errored": {func(s *cluster.State) {
