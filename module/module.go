@@ -278,7 +278,8 @@ type Seeds struct {
 	// A virtual node has one interface, and that interface takes the name.
 	// Without a name from any module, it is uplink. So the modules can't give
 	// two different names for a virtual node, and Virga refuses to build such
-	// an environment.
+	// an environment. A virtual environment also needs one name for all of its
+	// nodes, so Virga refuses to build one where the name differs by node.
 	//
 	// A real node can have several. Each name must be an interface, a bond or
 	// a VLAN in the hardware.network of the node in the topology.
