@@ -41,6 +41,12 @@
       },
       "modules": {
         "cluster": {
+          "networks": [
+            {
+              "name": "uplink",
+              "parent": "uplink"
+            }
+          ],
           "pools": [
             {
               "driver": "zfs",
@@ -55,28 +61,28 @@
     },
     "nodes": {
       "node-1": {
-        "address": "10.171.2.11:8443"
+        "address": "10.171.3.11:8443"
       },
       "node-2": {
-        "address": "10.171.2.12:8443"
+        "address": "10.171.3.12:8443"
       },
       "node-3": {
-        "address": "10.171.2.13:8443"
+        "address": "10.171.3.13:8443"
       }
     },
     "server": {
       "version": "7.8",
       "config": {
-        "cluster.https_address": "10.171.2.12:8443",
+        "cluster.https_address": "10.171.3.13:8443",
         "core.https_address": ":8443",
-        "network.ovn.northbound_connection": "tcp:10.171.2.101:6641,tcp:10.171.2.102:6641,tcp:10.171.2.103:6641"
+        "network.ovn.northbound_connection": "tcp:10.171.3.101:6641,tcp:10.171.3.102:6641,tcp:10.171.3.103:6641"
       },
-      "address": "10.171.2.12:8443",
-      "fingerprint": "994b1930868ad3c39b5dbfd73d7ecb0e718faff8aa76bd034a94297ec04a043e"
+      "address": "10.171.3.13:8443",
+      "fingerprint": "40d9eb523eb822fa60d107f75bcd8e92277d0249cd27dd3d779328e946ecf17e"
     },
     "members": {
       "node-1": {
-        "address": "10.171.2.11:8443",
+        "address": "10.171.3.11:8443",
         "roles": [
           "database"
         ],
@@ -89,9 +95,8 @@
         ]
       },
       "node-2": {
-        "address": "10.171.2.12:8443",
+        "address": "10.171.3.12:8443",
         "roles": [
-          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -103,8 +108,9 @@
         ]
       },
       "node-3": {
-        "address": "10.171.2.13:8443",
+        "address": "10.171.3.13:8443",
         "roles": [
+          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -143,7 +149,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T08:54:49.28455203Z",
+        "last_used": "2027-01-01T15:48:27.13286303Z",
         "pools": [
           "data"
         ],
@@ -162,7 +168,7 @@
         "stop_priority": "",
         "autostart_priority": "100",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T08:53:42.894269672Z",
+        "last_used": "2027-01-01T15:47:18.865286601Z",
         "pools": [
           "data"
         ],
@@ -178,7 +184,7 @@
         "stop_priority": "",
         "autostart_priority": "100",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T08:53:42.936238855Z",
+        "last_used": "2027-01-01T15:47:20.510783133Z",
         "pools": [
           "data"
         ],
@@ -194,7 +200,7 @@
         "stop_priority": "",
         "autostart_priority": "100",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T08:53:42.661138854Z",
+        "last_used": "2027-01-01T15:47:18.479192062Z",
         "pools": [
           "data"
         ],
@@ -210,7 +216,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T08:54:49.075176382Z",
+        "last_used": "2027-01-01T15:48:26.918517212Z",
         "pools": [
           "data"
         ],
@@ -242,46 +248,60 @@
     "drivers": {
       "data": {
         "name": "zfs",
-        "remote": false
+        "remote": false,
+        "listed": true
       }
     },
     "volumes": [],
+    "physical_networks": [
+      "uplink"
+    ],
+    "network_statuses": {
+      "uplink": "Created"
+    },
+    "physical_parents": {
+      "uplink": {
+        "node-1": "uplink",
+        "node-2": "uplink",
+        "node-3": "uplink"
+      }
+    },
     "certificates": [
       {
         "name": "node-1",
         "type": "server",
-        "fingerprint": "a015999062715ed599987b840f948eb8c28cea402ce468de3219e70a7bd1cfa2"
+        "fingerprint": "e617a44cd8a8c49a5379e35d0d5e8a3b550eaa9014f0199e9bfa3d872016db37"
       },
       {
         "name": "node-2",
         "type": "server",
-        "fingerprint": "1a1a382c9808df3f1fba243427fdff9b7cf5bf74499a43880dc479921be13d63"
+        "fingerprint": "53da847a94a2b291a05c4ba7654868e91ecc25e7d88baacc4089a1d30f271fa2"
       },
       {
         "name": "node-3",
         "type": "server",
-        "fingerprint": "c9f9365ceb42457422455d0f67eb34b3e4b9d7c2bff062471067746239389d3b"
+        "fingerprint": "1c7b1115cf944987a5ae306f41e15cb516bc828b64dc6d140faee41e2bfd9365"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "31c361d6ff78a28dc20f5123733ef7e1a429b64326749e4f0f139b1011e6ff84"
+        "fingerprint": "09014ad03a266ea1e9af4ff96899b3be662c97ab9813ad5c47fb0a9160d3eb7f"
       }
     ]
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "31c361d6ff78a28dc20f5123733ef7e1a429b64326749e4f0f139b1011e6ff84",
+    "client_fingerprint": "09014ad03a266ea1e9af4ff96899b3be662c97ab9813ad5c47fb0a9160d3eb7f",
     "nodes": {
       "node-1": {
         "route": "direct",
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 115,
-        "booted": "2026-12-30T08:53:07Z",
+        "uptime": 118,
+        "booted": "2027-01-01T15:46:42Z",
         "boot_spread": 2,
-        "boot_id": "760d7188e3614fa18d037bb245d3059b",
+        "boot_id": "62e7400c8b3a4875a9f48cb62d92f7e2",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -294,7 +314,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.2.1:35067/os"
+            "server_url": "http://10.171.3.1:37743/os"
           }
         },
         "applications": {
@@ -347,7 +367,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "31c361d6ff78a28dc20f5123733ef7e1a429b64326749e4f0f139b1011e6ff84"
+            "09014ad03a266ea1e9af4ff96899b3be662c97ab9813ad5c47fb0a9160d3eb7f"
           ]
         }
       },
@@ -356,10 +376,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 115,
-        "booted": "2026-12-30T08:53:07Z",
+        "uptime": 118,
+        "booted": "2027-01-01T15:46:42Z",
         "boot_spread": 2,
-        "boot_id": "aab4ccbfddb94c80a0f2b30094fd2506",
+        "boot_id": "e3c1ab7ff0a5422fa8d1e89034efe942",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -372,7 +392,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.2.1:35067/os"
+            "server_url": "http://10.171.3.1:37743/os"
           }
         },
         "applications": {
@@ -425,7 +445,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "31c361d6ff78a28dc20f5123733ef7e1a429b64326749e4f0f139b1011e6ff84"
+            "09014ad03a266ea1e9af4ff96899b3be662c97ab9813ad5c47fb0a9160d3eb7f"
           ]
         }
       },
@@ -434,10 +454,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 115,
-        "booted": "2026-12-30T08:53:07Z",
+        "uptime": 118,
+        "booted": "2027-01-01T15:46:42Z",
         "boot_spread": 2,
-        "boot_id": "65db2aded9a947ac9df033dc4910d21e",
+        "boot_id": "3947c9b6f8bb4fb09fc61e616f313387",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -450,7 +470,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.2.1:35067/os"
+            "server_url": "http://10.171.3.1:37743/os"
           }
         },
         "applications": {
@@ -503,7 +523,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "31c361d6ff78a28dc20f5123733ef7e1a429b64326749e4f0f139b1011e6ff84"
+            "09014ad03a266ea1e9af4ff96899b3be662c97ab9813ad5c47fb0a9160d3eb7f"
           ]
         }
       }
@@ -530,58 +550,58 @@
     }
   },
   "ovn": {
-    "connection": "tcp:10.171.2.101:6641,tcp:10.171.2.102:6641,tcp:10.171.2.103:6641",
+    "connection": "tcp:10.171.3.101:6641,tcp:10.171.3.102:6641,tcp:10.171.3.103:6641",
     "centrals": [
       {
-        "address": "10.171.2.101",
+        "address": "10.171.3.101",
         "project": "default",
         "instance": "ovn-central-1",
         "member": "node-1",
         "northbound": {
           "status": "cluster member",
-          "leader": "f143",
+          "leader": "cd4b",
           "servers": [
-            "tcp:10.171.2.101:6643",
-            "tcp:10.171.2.102:6643",
-            "tcp:10.171.2.103:6643"
+            "tcp:10.171.3.101:6643",
+            "tcp:10.171.3.102:6643",
+            "tcp:10.171.3.103:6643"
           ]
         },
         "southbound": {
           "status": "cluster member",
-          "leader": "a559",
+          "leader": "ea3e",
           "servers": [
-            "tcp:10.171.2.101:6644",
-            "tcp:10.171.2.102:6644",
-            "tcp:10.171.2.103:6644"
+            "tcp:10.171.3.101:6644",
+            "tcp:10.171.3.102:6644",
+            "tcp:10.171.3.103:6644"
           ]
         }
       },
       {
-        "address": "10.171.2.102",
+        "address": "10.171.3.102",
         "project": "default",
         "instance": "ovn-central-2",
         "member": "node-2",
         "northbound": {
           "status": "cluster member",
-          "leader": "f143",
+          "leader": "cd4b",
           "servers": [
-            "tcp:10.171.2.101:6643",
-            "tcp:10.171.2.102:6643",
-            "tcp:10.171.2.103:6643"
+            "tcp:10.171.3.101:6643",
+            "tcp:10.171.3.102:6643",
+            "tcp:10.171.3.103:6643"
           ]
         },
         "southbound": {
           "status": "cluster member",
-          "leader": "a559",
+          "leader": "ea3e",
           "servers": [
-            "tcp:10.171.2.101:6644",
-            "tcp:10.171.2.102:6644",
-            "tcp:10.171.2.103:6644"
+            "tcp:10.171.3.101:6644",
+            "tcp:10.171.3.102:6644",
+            "tcp:10.171.3.103:6644"
           ]
         }
       },
       {
-        "address": "10.171.2.103",
+        "address": "10.171.3.103",
         "project": "default",
         "instance": "ovn-central-3",
         "member": "node-3",
@@ -589,42 +609,42 @@
           "status": "cluster member",
           "leader": "self",
           "servers": [
-            "tcp:10.171.2.101:6643",
-            "tcp:10.171.2.102:6643",
-            "tcp:10.171.2.103:6643"
+            "tcp:10.171.3.101:6643",
+            "tcp:10.171.3.102:6643",
+            "tcp:10.171.3.103:6643"
           ]
         },
         "southbound": {
           "status": "cluster member",
           "leader": "self",
           "servers": [
-            "tcp:10.171.2.101:6644",
-            "tcp:10.171.2.102:6644",
-            "tcp:10.171.2.103:6644"
+            "tcp:10.171.3.101:6644",
+            "tcp:10.171.3.102:6644",
+            "tcp:10.171.3.103:6644"
           ]
         }
       }
     ],
     "chassis": [
       {
-        "name": "9eeea956-6901-40fb-a0a2-7885b53cf34b",
+        "name": "4e7a46f9-cf67-4a5b-86ab-fa2da4191722",
         "hostname": "node-1.virga.test",
         "addresses": [
-          "10.171.2.11"
+          "10.171.3.11"
         ]
       },
       {
-        "name": "6e3cd03a-d2dd-4948-a846-af47881ad12d",
+        "name": "82ac0ab0-e102-46d8-b07d-717687a38e0f",
         "hostname": "node-2.virga.test",
         "addresses": [
-          "10.171.2.12"
+          "10.171.3.12"
         ]
       },
       {
-        "name": "1e2341f3-1c7e-4f55-8812-c35f9843d76a",
+        "name": "ff6486f9-f46b-46ee-af85-33ff359c5453",
         "hostname": "node-3.virga.test",
         "addresses": [
-          "10.171.2.13"
+          "10.171.3.13"
         ]
       }
     ],
@@ -633,21 +653,21 @@
         "hostname": "node-1.virga.test",
         "service": {
           "enabled": true,
-          "database": "tcp:10.171.2.101:6642,tcp:10.171.2.102:6642,tcp:10.171.2.103:6642"
+          "database": "tcp:10.171.3.101:6642,tcp:10.171.3.102:6642,tcp:10.171.3.103:6642"
         }
       },
       "node-2": {
         "hostname": "node-2.virga.test",
         "service": {
           "enabled": true,
-          "database": "tcp:10.171.2.101:6642,tcp:10.171.2.102:6642,tcp:10.171.2.103:6642"
+          "database": "tcp:10.171.3.101:6642,tcp:10.171.3.102:6642,tcp:10.171.3.103:6642"
         }
       },
       "node-3": {
         "hostname": "node-3.virga.test",
         "service": {
           "enabled": true,
-          "database": "tcp:10.171.2.101:6642,tcp:10.171.2.102:6642,tcp:10.171.2.103:6642"
+          "database": "tcp:10.171.3.101:6642,tcp:10.171.3.102:6642,tcp:10.171.3.103:6642"
         }
       }
     },
