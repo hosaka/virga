@@ -206,7 +206,9 @@ func takesPartInJoin(m module.Module) bool {
 // Join refuses the node when the cluster has a physical network whose parent
 // neither the section nor a module gives, and when a member with the status
 // Online has another parent than the section. It passes over a network that
-// isn't Created, and the node doesn't get that network.
+// isn't Created, and the node doesn't get that network. If the node had the
+// network before the join, with another parent than the section gives, Incus
+// keeps that parent. The join then fails at its end.
 //
 // If a storage pool is Pending in the PoolStatuses of the [State], the cluster
 // doesn't have the pool yet. Virga itself then adds no source for the pool, and
@@ -299,6 +301,7 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 	p.Post(a.Node+" is an online member", MemberIs(a.Node, Online))
 	p.Post("every pool is created on "+a.Node, poolsJoinedOn(a.Node))
+	p.Post("the networks of the section have their parent on "+a.Node, parentsOn(a.Node, s.settings))
 }
 
 // joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, the keys outside for the others, and the keys networks.

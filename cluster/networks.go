@@ -75,6 +75,29 @@ func sameParent(c *model.Cluster, n NetworkSettings) error {
 	return join(errs)
 }
 
+// hasNetwork says whether the cluster has the physical network named network as Created.
+func hasNetwork(s *State, network string) bool {
+	return slices.Contains(s.PhysicalNetworks, network) && networkStatus(s, network) == api.NetworkStatusCreated
+}
+
+// parentsOn holds when node has the parent of each network of s that the cluster has. It passes over a parent that wasn't read on node.
+func parentsOn(node string, s Settings) model.Check {
+	return func(c *model.Cluster) error {
+		state := From(c)
+
+		var errs []error
+
+		for _, n := range s.Networks {
+			parent, read := state.PhysicalParents[n.Name][node]
+			if read && parent != n.Parent && hasNetwork(state, n.Name) {
+				errs = append(errs, fmt.Errorf("network %s has the parent %s on %s, and the topology gives it %s. Set the parent on %s, or remove the member and install the node again", n.Name, parent, node, n.Parent, node))
+			}
+		}
+
+		return join(errs)
+	}
+}
+
 // networkAnswers are the keys that give a joining member the parent of each network of s that c's cluster has as Created.
 func networkAnswers(c *model.Cluster, s Settings) []api.ClusterMemberConfigKey {
 	state := From(c)
@@ -82,7 +105,7 @@ func networkAnswers(c *model.Cluster, s Settings) []api.ClusterMemberConfigKey {
 	var keys []api.ClusterMemberConfigKey
 
 	for _, n := range s.Networks {
-		if slices.Contains(state.PhysicalNetworks, n.Name) && networkStatus(state, n.Name) == api.NetworkStatusCreated {
+		if hasNetwork(state, n.Name) {
 			keys = append(keys, parentKey(n.Name, n.Parent))
 		}
 	}

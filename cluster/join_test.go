@@ -60,7 +60,7 @@ func TestJoinPlan(t *testing.T) {
 	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", networksOfJoin, "drive node-3:data"})
 	requireNames(t, "entries", entryNames(p), append(joining("node-3"), "every member reaches the others"))
 	requireNames(t, "notes", p.Notes(), nil)
-	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"node-3 is an online member", "every pool is created on node-3"})
+	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"node-3 is an online member", "every pool is created on node-3", "the networks of the section have their parent on node-3"})
 	requireHold(t, p.Gates(), c)
 
 	err := p.Validate()
@@ -999,6 +999,35 @@ func TestJoinHasTheNetworksGate(t *testing.T) {
 	cluster.From(c).PhysicalParents["uplink"]["node-2"] = "bond0"
 	requireError(t, gateOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}), networksOfJoin)(c),
 		"network uplink has the parent bond0 on node-2, and the topology gives it br0. A parent that differs by node can't be described")
+}
+
+func TestJoinHoldsTheNetworksParentOnTheNode(t *testing.T) {
+	post := postOf(t, joinPlan(withNetworks(t, "node-1"), cluster.JoinArgs{Node: "node-1"}), "the networks of the section have their parent on node-1")
+
+	for name, tc := range map[string]struct {
+		change func(s *cluster.State)
+		want   string
+	}{
+		"the section's parent": {func(s *cluster.State) { s.PhysicalParents["uplink"]["node-1"] = "br0" }, ""},
+		"another parent": {
+			func(s *cluster.State) { s.PhysicalParents["uplink"]["node-1"] = "_vuplink" },
+			"network uplink has the parent _vuplink on node-1, and the topology gives it br0. Set the parent on node-1, or remove the member and install the node again",
+		},
+		"another parent on another member": {func(s *cluster.State) { s.PhysicalParents["uplink"]["node-2"] = "bond0" }, ""},
+		"a parent that wasn't read": {func(s *cluster.State) {
+			s.ParentsUnread = map[string]map[string]string{"uplink": {"node-1": "no route"}}
+		}, ""},
+		"no parents": {func(s *cluster.State) { s.PhysicalParents = nil }, ""},
+		"another parent of a network that is Errored": {func(s *cluster.State) {
+			s.PhysicalParents["uplink"]["node-1"], s.NetworkStatuses["uplink"] = "_vuplink", api.NetworkStatusErrored
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := withNetworks(t, "node-1")
+			tc.change(cluster.From(c))
+			requireCheck(t, post(c), tc.want)
+		})
+	}
 }
 
 func TestJoinJudgesTheNetworksOfThePlansModel(t *testing.T) {
