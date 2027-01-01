@@ -668,8 +668,12 @@ func TestAnInstallRecordsTheInterfacesName(t *testing.T) {
 		}
 
 		e, err = env.Open(connected, "lab")
-		if err != nil || e.Interface != tc.want {
-			t.Errorf("after an install that ends with %v the environment has the interface %s, %v, want %s", tc.fails, e.Interface, err, tc.want)
+		if err != nil {
+			t.Fatalf("Open after an install that ends with %v: %v", tc.fails, err)
+		}
+
+		if e.Interface != tc.want {
+			t.Errorf("after an install that ends with %v the environment has the interface %s, want %s", tc.fails, e.Interface, tc.want)
 		}
 	}
 }
