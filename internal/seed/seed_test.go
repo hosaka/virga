@@ -135,3 +135,51 @@ func TestFiles(t *testing.T) {
 
 	expect(t, "applications.yaml", docs["applications.yaml"], []any{map[string]any{"name": "incus"}}, "applications")
 }
+
+func TestInterfaceOfAVirtualNode(t *testing.T) {
+	for _, tc := range []struct {
+		names       []string
+		want, fails string
+	}{
+		{nil, "uplink", ""},
+		{[]string{"lan"}, "lan", ""},
+		{[]string{"br0", "br1"}, "", "the modules name the interfaces br0 and br1 for node-1, and a virtual node has one interface"},
+		{[]string{"br0", "br1", "br2"}, "", "the modules name the interfaces br0, br1 and br2 for node-1, and a virtual node has one interface"},
+	} {
+		got, err := seed.Interface("node-1", tc.names)
+
+		fails := ""
+		if err != nil {
+			fails = err.Error()
+		}
+
+		if got != tc.want || fails != tc.fails {
+			t.Errorf("Interface(%q) = %q, %q, want %q, %q", tc.names, got, fails, tc.want, tc.fails)
+		}
+	}
+}
+
+func TestFilesNameTheInterface(t *testing.T) {
+	for given, want := range map[string]string{"": "uplink", "lan": "lan"} {
+		n := node()
+		n.Interface = given
+
+		files, err := seed.Files(n)
+		if err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+
+		var doc map[string]any
+
+		err = yaml.Unmarshal(files["network.yaml"], &doc)
+		if err != nil {
+			t.Fatalf("network.yaml: %v", err)
+		}
+
+		if len(at(t, doc, "interfaces").([]any)) != 1 {
+			t.Errorf("network.yaml: want one interface")
+		}
+
+		expect(t, "network.yaml", doc, want, "interfaces", 0, "name")
+	}
+}

@@ -29,7 +29,9 @@ package seed
 
 import (
 	"cmp"
+	"fmt"
 	"net/netip"
+	"strings"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
@@ -47,11 +49,30 @@ const (
 	pinnedChannel = "virga-pinned"
 )
 
+// DefaultInterface is the name of the network interface of a virtual node when no module names one.
+const DefaultInterface = "uplink"
+
+// Interface returns the name of the one network interface of the virtual node, from the names that the modules give for it.
+func Interface(node string, names []string) (string, error) {
+	switch last := len(names) - 1; last {
+	case -1:
+		return DefaultInterface, nil
+	case 0:
+		return names[0], nil
+	default:
+		return "", fmt.Errorf("the modules name the interfaces %s and %s for %s, and a virtual node has one interface", strings.Join(names[:last], ", "), names[last], node)
+	}
+}
+
 // Node is what [Files] makes the seeds of a virtual node from.
 type Node struct {
 	// Name, Domain and Timezone are the host name, the DNS domain and the
 	// time zone of the node.
 	Name, Domain, Timezone string
+
+	// Interface is the name of the network interface of the node. If it is
+	// empty, the name is DefaultInterface.
+	Interface string
 
 	// MAC is the MAC address of the network interface of the node. The
 	// network seed finds the interface by it.
@@ -89,7 +110,8 @@ type Node struct {
 //   - To install on the disk of the virtual machine that is named root.
 //   - To take the Name, Domain and Timezone of n as its host name, DNS domain
 //     and time zone.
-//   - To give the one network interface the address of n, a default route for
+//   - To give the one network interface the name in Interface, or
+//     DefaultInterface, and to give it the address of n, a default route for
 //     IPv4 through the gateway, and the roles management, cluster and
 //     instances. The gateway is also the nameserver.
 //   - To start Incus without its defaults, with the client certificate of n as
@@ -158,7 +180,7 @@ func network(n Node) *osseed.Network {
 		SystemNetworkConfig: identified(osapi.SystemNetworkConfig{
 			DNS: &osapi.SystemNetworkDNS{Nameservers: []string{gateway}},
 			Interfaces: []osapi.SystemNetworkInterface{{
-				Name:      "uplink",
+				Name:      cmp.Or(n.Interface, DefaultInterface),
 				Hwaddr:    n.MAC,
 				Addresses: []string{n.Address.String()},
 				Routes:    []osapi.SystemNetworkRoute{{To: "0.0.0.0/0", Via: gateway}},
