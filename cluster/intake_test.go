@@ -244,6 +244,88 @@ func withPoolsToLeaveOut(t *testing.T) *model.Cluster {
 	return c
 }
 
+// withNetwork is clustered.json with the physical network uplink and the parent of it on node-1, node-2 and node-3.
+func withNetwork(t *testing.T, parents ...string) *model.Cluster {
+	t.Helper()
+
+	c := recorded(t, "clustered.json")
+	s := cluster.From(c)
+	s.PhysicalNetworks = []string{"uplink"}
+	s.NetworkStatuses = map[string]string{"uplink": "Created"}
+	s.PhysicalParents = map[string]map[string]string{"uplink": {}}
+
+	for i, parent := range parents {
+		s.PhysicalParents["uplink"][fmt.Sprintf("node-%d", i+1)] = parent
+	}
+
+	return c
+}
+
+func requireLeftOutNetwork(t *testing.T, got cluster.Imported, want cluster.LeftOutNetwork) {
+	t.Helper()
+
+	requireNoRefusal(t, got)
+
+	if len(got.Networks) != 0 || !reflect.DeepEqual(got.LeftOutNetworks, []cluster.LeftOutNetwork{want}) {
+		t.Fatalf("the networks are %+v and those left out %+v, want %+v left out alone", got.Networks, got.LeftOutNetworks, want)
+	}
+}
+
+func TestImportWritesTheNetworks(t *testing.T) {
+	c := withNetwork(t, "br0", "br0", "br0")
+	s := cluster.From(c)
+	s.PhysicalNetworks = []string{"dmz", "uplink"}
+	s.PhysicalParents["dmz"] = map[string]string{"node-1": "vlan5", "node-2": "vlan5", "node-3": "vlan5"}
+
+	got := cluster.Import(c, nil)
+	requireNoRefusal(t, got)
+
+	// A network without a status, as an earlier Virga recorded it, counts as Created.
+	want := []cluster.NetworkSettings{{Name: "dmz", Parent: "vlan5"}, {Name: "uplink", Parent: "br0"}}
+	if !reflect.DeepEqual(got.Networks, want) || len(got.LeftOutNetworks) != 0 {
+		t.Fatalf("the networks are %+v and those left out %+v, want %+v", got.Networks, got.LeftOutNetworks, want)
+	}
+}
+
+func TestImportLeavesOutANetworkWhoseParentsDiffer(t *testing.T) {
+	requireLeftOutNetwork(t, cluster.Import(withNetwork(t, "br0", "br0", "bond0"), nil), cluster.LeftOutNetwork{
+		Name:    "uplink",
+		Parents: map[string]string{"node-1": "br0", "node-2": "br0", "node-3": "bond0"},
+	})
+}
+
+func TestImportLeavesOutANetworkWithAnUnreadParent(t *testing.T) {
+	want := cluster.LeftOutNetwork{
+		Name:    "uplink",
+		Parents: map[string]string{"node-1": "br0", "node-2": "br0"},
+		Unread:  map[string]string{"node-3": "timed out"},
+	}
+
+	c := withNetwork(t, "br0", "br0")
+	cluster.From(c).ParentsUnread = map[string]map[string]string{"uplink": {"node-3": "timed out"}}
+	requireLeftOutNetwork(t, cluster.Import(c, nil), want)
+
+	// A member without a parent and without a reason counts as unread.
+	want.Unread["node-3"] = ""
+	requireLeftOutNetwork(t, cluster.Import(withNetwork(t, "br0", "br0"), nil), want)
+}
+
+func TestImportLeavesOutANetworkThatIsNotCreated(t *testing.T) {
+	c := withNetwork(t, "br0", "br0", "br0")
+	cluster.From(c).NetworkStatuses["uplink"] = "Errored"
+	requireLeftOutNetwork(t, cluster.Import(c, nil), cluster.LeftOutNetwork{
+		Name:    "uplink",
+		Parents: map[string]string{"node-1": "br0", "node-2": "br0", "node-3": "br0"},
+	})
+}
+
+func TestImportLeavesOutANetworkWithoutAParent(t *testing.T) {
+	requireLeftOutNetwork(t, cluster.Import(withNetwork(t, "", "", ""), nil), cluster.LeftOutNetwork{
+		Name:    "uplink",
+		Parents: map[string]string{"node-1": "", "node-2": "", "node-3": ""},
+	})
+}
+
 func TestImportLeavesPoolsOut(t *testing.T) {
 	got := cluster.Import(withPoolsToLeaveOut(t), []string{"owned"})
 	requireNoRefusal(t, got)
