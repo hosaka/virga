@@ -16,8 +16,6 @@ import (
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
-	incus "github.com/lxc/incus/v7/client"
-	"github.com/lxc/incus/v7/shared/api"
 	"go.yaml.in/yaml/v4"
 
 	"hosaka.cc/virga"
@@ -48,9 +46,6 @@ modules:
     networks:
       - {name: uplink, parent: uplink}
 `
-
-// uplink is the physical network of intakeTopology, and its parent on every member.
-const uplink = "uplink"
 
 // The secret that secretNode has in its provider's configuration before the import.
 const (
@@ -135,22 +130,9 @@ func (i *intakeTest) setSecret(t *testing.T) {
 	}
 }
 
-// network creates the physical network uplink as the code of a repository does, on each member and then for the cluster.
+// network creates the physical network of intakeTopology on every member.
 func (i *intakeTest) network(t *testing.T) {
-	srv := suite.NodeClient(t, i.e, "node-1")
-
-	create := func(srv incus.InstanceServer, config map[string]string) {
-		err := srv.CreateNetwork(api.NetworksPost{Name: uplink, Type: "physical", NetworkPut: api.NetworkPut{Config: config}})
-		if err != nil {
-			t.Fatalf("creating the network %s: %v", uplink, err)
-		}
-	}
-
-	for _, n := range i.e.Topology.Nodes {
-		create(srv.UseTarget(n.Name), map[string]string{"parent": uplink})
-	}
-
-	create(srv, nil)
+	suite.CreatePhysicalNetwork(t, suite.NodeClient(t, i.e, "node-1"), "uplink", "uplink")
 }
 
 // initFromCluster creates virga/ from the cluster, and finds the secret named and nowhere written.

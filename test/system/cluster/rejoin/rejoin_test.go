@@ -13,7 +13,6 @@ import (
 	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
-	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
@@ -76,23 +75,9 @@ func (l *removeTest) startProbes(t *testing.T) {
 	l.own.Check(t, probe.MarkerIntact)
 }
 
-// network creates the physical network uplink as the code of a repository does, on each member and then for the cluster.
+// network creates the physical network uplink on every member.
 func (l *removeTest) network(t *testing.T) {
-	e := harnessenv.Of(l.c)
-	srv := suite.NodeClient(t, e, "node-2")
-
-	create := func(srv incus.InstanceServer, config map[string]string) {
-		err := srv.CreateNetwork(api.NetworksPost{Name: uplink, Type: "physical", NetworkPut: api.NetworkPut{Config: config}})
-		if err != nil {
-			t.Fatalf("creating the network %s: %v", uplink, err)
-		}
-	}
-
-	for _, n := range e.Topology.Nodes {
-		create(srv.UseTarget(n.Name), map[string]string{"parent": uplink})
-	}
-
-	create(srv, nil)
+	suite.CreatePhysicalNetwork(t, suite.NodeClient(t, harnessenv.Of(l.c), "node-2"), uplink, uplink)
 }
 
 func (l *removeTest) kill(t *testing.T) {
