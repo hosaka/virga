@@ -292,6 +292,7 @@ linstor answers for its Incus pool, and the cluster module answers for the `phys
 |---|---|
 | a `physical` network that the section lacks | `the cluster has the physical network dmz, and the cluster section of the topology doesn't list it. Add the network to the section, with its parent` |
 | a member that is `Online` with another parent | `network uplink has the parent bond0 on node-2, and the topology gives it br0. A parent that differs by node can't be described` |
+| a member that is `Online` and has no parent | `network uplink has no parent on node-2, and the topology gives it br0. A parent that differs by node can't be described` |
 | no networks, since they couldn't be listed | `the cluster's networks weren't read: <why>` |
 
   It passes over a member whose parent wasn't read, and over a network of the section that the cluster lacks.
