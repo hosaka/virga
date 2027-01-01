@@ -32,7 +32,7 @@ Each has a test in the task named, and the spec names none of them.
 
 1. **A member that is `Offline` while the import runs.** Its parent is unread, so the import names the network as outside with the reason, and writes no entry from the members that did answer. Task 6, `TestImportLeavesOutANetworkWithAnUnreadParent`.
 2. **A pool on the node with the cluster's pool name that an operator uses.** The clear step deletes nothing and stops with the refusal that names the pool and what uses it. Task 5, `TestClearRefusesAPoolInUse`.
-3. **A pool on the node whose name the cluster doesn't have.** The clear step leaves it. Task 5, `TestClearLeavesAPoolTheClusterLacks`.
+3. **A pool on the node that another module answers the join for.** Its deletion can reach the cluster, so the step sends no delete and refuses. Task 5, `TestClearRefusesAPoolOfAnotherModule`. A pool whose name the cluster doesn't have is left, `TestClearLeavesAPoolTheClusterLacks`.
 4. **A model that an earlier Virga recorded, without parents or statuses.** The gate treats every parent as unread and every listed `physical` network as one the cluster has, so a resume judges as before. Task 4, `TestNetworksGateOnAModelWithoutParents`.
 5. **Two entries with the same parent.** That is one interface name, so a virtual environment builds. Task 2, the second case of `TestClusterSeedsGiveEachParentOnce`.
 
@@ -201,19 +201,21 @@ Each has a test in the task named, and the spec names none of them.
 - Produces:
   - `type OwnPool struct { Name string; UsedBy []string }`, with the tags `json:"name"` and `json:"used_by,omitempty"`.
   - `State.OwnPools map[string][]OwnPool`, tag `json:"own_pools,omitempty"`: by node, the pools in the own Incus of a node that answers and is no member of a cluster, sorted by name.
-  - `clearStep(c *model.Cluster, node string, members []string, pools []string) plan.Step`, where `pools` are the names of the pools that the cluster has.
+  - `clearStep(c *model.Cluster, node string, members []string, own []string, byModule map[string]string) plan.Step`. `own` are the names of the pools that the cluster module itself answers the join for: the pools of the section that the cluster has, and the pools outside it from `outsidePools`. `byModule` has, by pool, the name of the other module that answers for it.
+  - `modulesConfig` also returns which module gave each key, so that `byModule` can name it.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestObserveReadsTheOwnPoolsOfANodeThatIsNoMember`: a node whose Incus isn't clustered and has the pool `data` gives `OwnPools["node-3"]`. A member gives none. A node that doesn't answer gives none and no error.
   - `TestClearDeletesAPoolOfTheClustersName`: the node's Incus has `data`, unused, and the cluster has `data`. The step deletes it with `DELETE /1.0/storage-pools/data` on the node's own Incus and says `deleted the pool data in node-3's own Incus`.
   - `TestClearLeavesAPoolTheClusterLacks`: the node's Incus has `scratch`, unused. The step sends no delete.
   - `TestClearRefusesAPoolInUse`: `data` has `used_by` with one instance and two volumes. The step sends no delete and ends with a final error: `node-3's own Incus has the pool data, which the instance web and 2 volumes use. The join can't create the cluster's pool data over it. Delete them on node-3, or install the node again`.
+  - `TestClearRefusesAPoolOfAnotherModule`: the node's Incus has `linstor`, unused, and `byModule` has `linstor` for it. The step sends no delete, for that pool or for any other, and ends with a final error: `node-3's own Incus has the pool linstor, which the linstor module answers the join for. Virga doesn't delete it, since that can delete what the cluster has outside node-3. Install node-3 again`. A second case has the same pool in `own` too, and is refused the same way.
   - `TestClearSkipsTheNodesPoolsOfAMember`: when the node is a member already, the step reads no pool on it, as it deletes no certificate.
-  - `TestClearNamesThePoolsThatTheModelHas`: with `OwnPools["node-3"]` of `data`, the step's `Say` ends with `and the pool data in node-3's own Incus, with DELETE /1.0/storage-pools/<pool>. That destroys what is under the pool`. Without them it has the general line: `and each unused pool in node-3's own Incus that has the name of a pool of the cluster`.
+  - `TestClearNamesThePoolsThatTheModelHas`: with `OwnPools["node-3"]` of `data`, the step's `Say` ends with `and the pool data in node-3's own Incus, with DELETE /1.0/storage-pools/<pool>. That destroys what is under the pool`. Without them it has the general line: `and each unused pool in node-3's own Incus that the cluster module answers the join for`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement the observation of `OwnPools`,** where the module reads a node's own Incus for the gate `node <node> can join`.
 - [ ] **Step 4: Widen the step.** After the certificates, reach the node's own Incus as `joinStep` does, with `reach(ctx, a.To(c, node), []string{address})`, list its pools, and judge each by name and `UsedBy`. The step reads the pools itself and never deletes by the model. Rename the step to `clear what an earlier join left of <node>`, since it is no longer about the certificate alone. Run the test that covers resumed records. If a record with the old name no longer resumes, keep the old name.
-- [ ] **Step 5: Pass the cluster's pools** from `planJoin` and from the bootstrap's joins. A bootstrap passes the names of the pools that it creates.
+- [ ] **Step 5: Pass the two lists** from `planJoin` and from the bootstrap's joins. A bootstrap passes the names of the pools that it creates as `own`. A module answers for a pool when one of its keys has the entity `storage-pool`, the pool's name and the key `source`, as `outsidePools` judges it. The step judges every pool before it deletes one, so a refusal leaves the node as it was.
 - [ ] **Step 6: Run `just check` and `just test`.** Expected: both pass.
 - [ ] **Step 7: Commit** `cluster: Read the own pools of a node that is no member`, then `cluster: Delete the pools that block a join on the node`.
 
