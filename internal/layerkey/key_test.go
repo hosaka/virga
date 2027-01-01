@@ -266,6 +266,45 @@ func TestInstalledIsKeyedByTheModulesApplications(t *testing.T) {
 	}
 }
 
+// wired is a mod that needs network interfaces on every node.
+type wired struct {
+	mod
+	interfaces []string
+}
+
+func (w wired) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Interfaces: w.interfaces}
+}
+
+func TestInstalledIsKeyedByTheInterface(t *testing.T) {
+	without := wanted(t, layer.Installed, data(), []module.Module{mod{name: "m"}}, fakeCoder{})
+	with := wanted(t, layer.Installed, data(), []module.Module{wired{mod{name: "m"}, []string{"lan"}}}, fakeCoder{})
+	uplink := wanted(t, layer.Installed, data(), []module.Module{wired{mod{name: "m"}, []string{"uplink"}}}, fakeCoder{})
+
+	if with[0].Key != without[0].Key {
+		t.Errorf("empty's key is %s with a module that names an interface and %s without, want the same", with[0].Key, without[0].Key)
+	}
+
+	changed := layerkey.Diff(without[1], with[1])
+	if with[1].Key == without[1].Key || len(changed) != 1 || !strings.Contains(changed[0], "the interface") {
+		t.Errorf("installed's key is %s with a module that names lan and %s without, what changed %q, want another key for the interface alone", with[1].Key, without[1].Key, changed)
+	}
+
+	if uplink[1].Key != without[1].Key {
+		t.Errorf("installed's key is %s with a module that names uplink and %s without, want the same", uplink[1].Key, without[1].Key)
+	}
+}
+
+func TestInstalledRefusesTwoInterfaces(t *testing.T) {
+	modules := []module.Module{wired{mod{name: "m"}, []string{"br0", "br1"}}}
+	want := "layer installed: the modules name the interfaces br0 and br1 for node-1, and a virtual node has one interface"
+
+	manifests, err := layerkey.Wanted(layer.Installed, data(), modules, fakeCoder{})
+	if err == nil || err.Error() != want || manifests != nil {
+		t.Errorf("Wanted = %d manifests, %v, want none and %q", len(manifests), err, want)
+	}
+}
+
 func TestWantedIncludesThePowerModule(t *testing.T) {
 	layerkey.SetPackageOf(t, byName)
 

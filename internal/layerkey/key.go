@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -292,6 +293,43 @@ func once(staged func() ([]Input, []string, error)) func() ([]Input, []string, e
 	}
 }
 
+// installed is data of [layer.Installed]. It has the interface's names only if a node's isn't the default one.
+func installed(d Data, modules []module.Module) ([]Input, []string, error) {
+	applications := map[string][]string{}
+	interfaces := map[string]string{}
+	renamed := false
+
+	for _, n := range d.Topology.Nodes {
+		seeds := module.SeedsOf(modules, d.Topology, n.Name)
+
+		name, err := seed.Interface(n.Name, seeds.Interfaces)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		applications[n.Name], interfaces[n.Name] = seeds.Applications, name
+		renamed = renamed || name != seed.DefaultInterface
+	}
+
+	seeded, err := json.Marshal(applications)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the modules' applications: %w", err)
+	}
+
+	inputs := []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", seeded)}
+
+	if renamed {
+		named, err := json.Marshal(interfaces)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the interface: %w", err)
+		}
+
+		inputs = append(inputs, hashed("the interface", named))
+	}
+
+	return inputs, []string{"hosaka.cc/virga/internal/install"}, nil
+}
+
 // data is the inputs of what l reads and the roots of the code that builds it. With ErrNoStagedCopy they are those without the staged copy's.
 func data(l layer.Layer, d Data, modules []module.Module) ([]Input, []string, error) {
 	switch l {
@@ -311,17 +349,7 @@ func data(l layer.Layer, d Data, modules []module.Module) ([]Input, []string, er
 
 		return []Input{hashed("the topology", topo), hashed("the host settings", host)}, []string{"hosaka.cc/virga/internal/env"}, nil
 	case layer.Installed:
-		seeded := map[string][]string{}
-		for _, n := range d.Topology.Nodes {
-			seeded[n.Name] = module.SeedsOf(modules, d.Topology, n.Name).Applications
-		}
-
-		applications, err := json.Marshal(seeded)
-		if err != nil {
-			return nil, nil, fmt.Errorf("the modules' applications: %w", err)
-		}
-
-		return []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", applications)}, []string{"hosaka.cc/virga/internal/install"}, nil
+		return installed(d, modules)
 	}
 
 	var inputs []Input
