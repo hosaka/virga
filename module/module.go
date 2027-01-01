@@ -270,6 +270,19 @@ type Seeds struct {
 	// Applications are the names of the IncusOS applications that the node
 	// installs beside Incus, such as "incus-linstor".
 	Applications []string
+
+	// Interfaces are the names of the network devices that the module needs
+	// on the node, such as the parent of a physical network. What a name
+	// means depends on the kind of node.
+	//
+	// A virtual node has one interface, and that interface takes the name.
+	// Without a name from any module, it is uplink. So the modules can't give
+	// two different names for a virtual node, and Virga refuses to build such
+	// an environment.
+	//
+	// A real node can have several. Each name must be an interface, a bond or
+	// a VLAN in the hardware.network of the node in the topology.
+	Interfaces []string
 }
 
 // Seeder is a module that adds to the seeds of a node, for example an IncusOS
@@ -300,10 +313,19 @@ func SeedsOf(modules []Module, t *topology.Topology, node string) Seeds {
 			continue
 		}
 
-		for _, application := range s.Seeds(t, node).Applications {
-			if !slices.Contains(all.Applications, application) {
-				all.Applications = append(all.Applications, application)
-			}
+		seeds := s.Seeds(t, node)
+		all.Applications = appendNew(all.Applications, seeds.Applications)
+		all.Interfaces = appendNew(all.Interfaces, seeds.Interfaces)
+	}
+
+	return all
+}
+
+// appendNew appends to all each of names that all doesn't have.
+func appendNew(all, names []string) []string {
+	for _, name := range names {
+		if !slices.Contains(all, name) {
+			all = append(all, name)
 		}
 	}
 
