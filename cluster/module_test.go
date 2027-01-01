@@ -748,6 +748,79 @@ func TestObserveReadsThePhysicalNetworks(t *testing.T) {
 	}
 }
 
+// uplinkAndDMZ are two physical networks as Incus lists them, without their parents.
+var uplinkAndDMZ = []api.Network{
+	{Name: "uplink", Type: "physical", Managed: true, Status: api.NetworkStatusCreated},
+	{Name: "dmz", Type: "physical", Managed: true, Status: api.NetworkStatusErrored},
+}
+
+func TestObserveReadsTheParents(t *testing.T) {
+	nodes := threeMembers(t)[:2]
+	withParent := func(parent string) api.Network {
+		return api.Network{Type: "physical", Managed: true, NetworkPut: api.NetworkPut{Config: map[string]string{"parent": parent}}}
+	}
+
+	for _, n := range nodes {
+		n.Handle("/1.0/cluster/members", []api.ClusterMember{member("node-1", nodes[0], "Online", ""), member("node-2", nodes[1], "Online", "")})
+		n.Handle("/1.0/networks", uplinkAndDMZ)
+		n.Handle("/1.0/networks/uplink", withParent("br0"))
+		n.HandleFunc("/1.0/networks/dmz", func(r *http.Request) (int, any) {
+			if r.URL.Query().Get("target") == "node-2" {
+				return http.StatusInternalServerError, "boom"
+			}
+
+			return http.StatusOK, withParent("br1")
+		})
+	}
+
+	got := cluster.From(observe(t, envTarget(t, nodes)))
+
+	statuses := map[string]string{"uplink": "Created", "dmz": "Errored"}
+	if got.NetworksUnread != "" || !reflect.DeepEqual(got.NetworkStatuses, statuses) {
+		t.Errorf("the statuses of the networks are %v, unread %q, want %v", got.NetworkStatuses, got.NetworksUnread, statuses)
+	}
+
+	parents := map[string]map[string]string{"uplink": {"node-1": "br0", "node-2": "br0"}, "dmz": {"node-1": "br1"}}
+	if !reflect.DeepEqual(got.PhysicalParents, parents) {
+		t.Errorf("the parents are %v, want %v", got.PhysicalParents, parents)
+	}
+
+	unread := map[string]map[string]string{"dmz": {"node-2": "boom"}}
+	if !reflect.DeepEqual(got.ParentsUnread, unread) {
+		t.Errorf("the unread parents are %v, want %v", got.ParentsUnread, unread)
+	}
+
+	for _, target := range []string{"node-1", "node-2"} {
+		want := "GET /1.0/networks/uplink?target=" + target
+		if !slices.Contains(requests(nodes), want) {
+			t.Errorf("the requests lack %s", want)
+		}
+	}
+}
+
+func TestPoolsAreReadWhenAParentIsSlow(t *testing.T) {
+	shorten(t, 100*time.Millisecond, 200*time.Millisecond)
+
+	nodes := threeMembers(t)
+	for _, n := range nodes {
+		n.Handle("/1.0/networks", uplinkAndDMZ[:1])
+		n.HandleFunc("/1.0/networks/uplink", func(*http.Request) (int, any) {
+			time.Sleep(500 * time.Millisecond)
+
+			return http.StatusOK, api.Network{}
+		})
+	}
+
+	s := cluster.From(observe(t, envTarget(t, nodes)))
+
+	for _, member := range []string{"node-1", "node-2", "node-3"} {
+		why := s.ParentsUnread["uplink"][member]
+		if !strings.Contains(why, "the parent's read took over 200ms") || s.Pools["data"][member].Status != "Created" {
+			t.Errorf("on %s the parent is unread %q and the pool %+v, want the parent alone unread", member, why, s.Pools["data"][member])
+		}
+	}
+}
+
 func TestClusterSeedsGiveEachParentOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

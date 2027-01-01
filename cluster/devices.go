@@ -16,9 +16,12 @@ type volumeRef struct{ pool, project, member, name string }
 
 // networks are the managed networks of the project default, by name, or why they weren't listed.
 type networks struct {
-	managed  []string
-	physical []string // those of managed that have the type physical
-	unread   string
+	managed       []string
+	physical      []string                     // those of managed that have the type physical
+	statuses      map[string]string            // of physical, for the cluster
+	parents       map[string]map[string]string // of physical, by network and member
+	parentsUnread map[string]map[string]string // why a parent wasn't read, by network and member
+	unread        string
 }
 
 // mayBeManaged reports whether name can be a managed network, which any name can while they are unread.

@@ -189,10 +189,10 @@ func (Module) Differences(c *model.Cluster) []module.Line {
 // whether something accepts a connection there, and whether the Incus there
 // says that it is clustered. If c has a cluster, Observe also reads through the
 // cluster. It reads the storage pools with their status on each member and the
-// managed networks, and then the instances of every project, the certificates
-// that the cluster trusts and the volumes of each pool. The read of one node,
-// the read of the pools and networks, and the read of the other lists have
-// [module.RequestTimeout] each.
+// managed networks with the parent of each physical one on each member, and
+// then the instances of every project, the certificates that the cluster trusts
+// and the volumes of each pool. The read of one node, the read of the pools and
+// networks, and the read of the other lists have [module.RequestTimeout] each.
 //
 // kept is the document that the module kept about the cluster, which becomes
 // the Kept of the part.
@@ -240,7 +240,8 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			s.Pools, s.PoolStatuses, s.Drivers, s.PoolsUnread = p.Pools, p.PoolStatuses, p.Drivers, p.PoolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
-			s.PhysicalNetworks, s.NetworksUnread = nets.physical, nets.unread
+			s.PhysicalNetworks, s.NetworkStatuses, s.NetworksUnread = nets.physical, nets.statuses, nets.unread
+			s.PhysicalParents, s.ParentsUnread = nets.parents, nets.parentsUnread
 		})
 	}
 
@@ -515,7 +516,7 @@ func probeNode(ctx context.Context, address string) Node {
 	return Node{Answers: true}
 }
 
-// observePoolsAndNetworks reads each pool's status for the cluster and on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and PoolsUnread says why.
+// observePoolsAndNetworks reads each pool's status for the cluster and on each member, its driver, the managed networks and the parents of the physical ones within RequestTimeout. When the pools can't be listed all are empty, and PoolsUnread says why.
 func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (State, networks) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -529,19 +530,28 @@ func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Clu
 	}
 
 	nets := readNetworks(ctx, srv)
-	s.Pools = readPools(ctx, srv, slices.Sorted(maps.Keys(s.Drivers)), slices.Sorted(maps.Keys(c.Members)))
+	members := slices.Sorted(maps.Keys(c.Members))
+
+	// A member that doesn't answer can hold up the parents until the deadline, which the pools share.
+	var wg sync.WaitGroup
+
+	wg.Go(func() { nets.parents, nets.parentsUnread = readParents(ctx, srv, nets.physical, members) })
+
+	s.Pools = readPools(ctx, srv, slices.Sorted(maps.Keys(s.Drivers)), members)
+
+	wg.Wait()
 
 	return s, nets
 }
 
-// readNetworks lists the managed networks of the project default.
+// readNetworks lists the managed networks of the project default, without the parents, which Incus leaves out of the list.
 func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 	all, err := srv.GetNetworks()
 	if err != nil {
 		return networks{unread: module.WhyUnread(ctx, "the networks' read", err)}
 	}
 
-	var n networks
+	n := networks{statuses: map[string]string{}}
 
 	for _, network := range all {
 		if !network.Managed {
@@ -552,12 +562,53 @@ func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 
 		if network.Type == "physical" {
 			n.physical = append(n.physical, network.Name)
+			n.statuses[network.Name] = network.Status
 		}
 	}
 
 	slices.Sort(n.physical)
 
 	return n
+}
+
+// readParents asks each member for the parent of each of networks in parallel, and gives why for each that it couldn't read.
+func readParents(ctx context.Context, srv incus.InstanceServer, networks, members []string) (parents, unread map[string]map[string]string) {
+	parents, unread = map[string]map[string]string{}, map[string]map[string]string{}
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+
+	for _, name := range networks {
+		for _, member := range members {
+			wg.Go(func() {
+				network, _, err := srv.UseTarget(member).GetNetwork(name)
+
+				mu.Lock()
+				defer mu.Unlock()
+
+				if err != nil {
+					setOn(unread, name, member, module.WhyUnread(ctx, "the parent's read", err))
+				} else {
+					setOn(parents, name, member, network.Config["parent"])
+				}
+			})
+		}
+	}
+
+	wg.Wait()
+
+	return parents, unread
+}
+
+// setOn gives byNetwork the value of network on member.
+func setOn(byNetwork map[string]map[string]string, network, member, value string) {
+	if byNetwork[network] == nil {
+		byNetwork[network] = map[string]string{}
+	}
+
+	byNetwork[network][member] = value
 }
 
 // listPools is each pool's driver and its status for the cluster through the cluster's API, with the connection it read them on.

@@ -99,10 +99,44 @@ type State struct {
 	// that version has none.
 	PhysicalNetworks []string `json:"physical_networks,omitempty"`
 
+	// NetworkStatuses has the status of each network of PhysicalNetworks for
+	// the cluster, by the name of the network. Virga takes it from the list
+	// of networks that Incus gives for the whole cluster. The status is
+	// "Pending" until somebody creates the network for the cluster. After
+	// that it is "Created", or "Errored" when the creation failed.
+	//
+	// When a node joins, Incus gives it only the networks that are Created
+	// here, so for [Join] the cluster doesn't have the others yet.
+	//
+	// An earlier version of Virga didn't record this status. In a model from
+	// that version, NetworkStatuses is empty and PhysicalNetworks can still
+	// have networks. Virga then takes it that each of them is Created.
+	NetworkStatuses map[string]string `json:"network_statuses,omitempty"`
+
+	// PhysicalParents has the parent of each network of PhysicalNetworks on
+	// each member, by the name of the network and then by the name of the
+	// member. The parent is the device of the member that the network uses.
+	// It is "" when Incus has no parent for the network on the member, which
+	// is the case when the network is Pending and nobody defined it there. A
+	// member whose parent couldn't be read is in ParentsUnread and not here.
+	//
+	// An earlier version of Virga didn't read the parents, so a model from
+	// that version has none, also when PhysicalNetworks has networks.
+	PhysicalParents map[string]map[string]string `json:"physical_parents,omitempty"`
+
+	// ParentsUnread says why the parent of a network couldn't be read on a
+	// member, by the name of the network and then by the name of the member.
+	// It has no entry for a parent that was read.
+	//
+	// An earlier version of Virga didn't read the parents, so a model from
+	// that version has no reason here, although it has no parents either.
+	ParentsUnread map[string]map[string]string `json:"parents_unread,omitempty"`
+
 	// NetworksUnread says why the managed networks couldn't be listed. It
-	// is "" when they were. Otherwise PhysicalNetworks is empty, and the
-	// FixedBy of an instance can lack a network device on a bridge that
-	// Incus doesn't manage.
+	// is "" when they were. Otherwise PhysicalNetworks, NetworkStatuses,
+	// PhysicalParents and ParentsUnread are empty, and the FixedBy of an
+	// instance can lack a network device on a bridge that Incus doesn't
+	// manage.
 	NetworksUnread string `json:"networks_unread,omitempty"`
 
 	// Certificates are the certificates that the cluster trusts, sorted by
