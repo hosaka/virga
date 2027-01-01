@@ -244,6 +244,47 @@ func TestObserveUnclustered(t *testing.T) {
 	}
 }
 
+func TestObserveReadsTheOwnPoolsOfANodeThatIsNoMember(t *testing.T) {
+	nodes := append(fake.NewCluster(t, 1), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t))
+
+	nodes[0].Handle("/1.0", server("node-1", true))
+	nodes[0].Handle("/1.0/cluster/members", []api.ClusterMember{member("node-1", nodes[0], "Online", "Fully operational")})
+	listPools(nodes[0], api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
+
+	// node-2 doesn't answer, node-4's list of pools fails, and node-5 has no pool.
+	nodes[1].Stop()
+
+	for i, n := range nodes[2:] {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+3), false))
+	}
+
+	listPools(nodes[2], api.StoragePool{Name: "scratch"}, api.StoragePool{Name: "data", UsedBy: []string{"/1.0/instances/web"}})
+	nodes[3].HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+	nodes[4].Handle("/1.0/storage-pools", []api.StoragePool{})
+
+	c := observe(t, envTarget(t, nodes))
+	s := cluster.From(c)
+
+	want := map[string][]cluster.OwnPool{"node-3": {{Name: "data", UsedBy: []string{"/1.0/instances/web"}}, {Name: "scratch"}}, "node-5": {}}
+	if !reflect.DeepEqual(s.OwnPools, want) {
+		t.Fatalf("the own pools are %+v, want %+v", s.OwnPools, want)
+	}
+
+	if s.Nodes["node-4"] != (cluster.Node{Answers: true}) {
+		t.Fatalf("node-4, whose pools weren't read, is %+v, want it answering and read", s.Nodes["node-4"])
+	}
+
+	part, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	decoded, err := cluster.Module{}.DecodePart(part)
+	if err != nil || !reflect.DeepEqual(decoded.(*cluster.State).OwnPools, want) {
+		t.Fatalf("the part decodes to %+v, %v, want the own pools %+v", decoded, err, want)
+	}
+}
+
 func TestObserveDeadNode(t *testing.T) {
 	nodes := threeMembers(t)
 	stalled := fake.Stalled(t)

@@ -28,11 +28,12 @@ const (
 // State is the part of the cluster module in the model. [From] returns it from
 // a model.
 //
-// [Module.Observe] fills it. Nodes has every node of the model. Observe reads
-// the other fields through the cluster, so they are empty when the model has no
-// cluster. When a read failed, the field for its reason says why, and the
-// fields that the read fills are empty. Make sure that the reason is "" before
-// you take an empty list for a fact.
+// [Module.Observe] fills it. It fills Nodes and OwnPools from what each node
+// answers, and Nodes has every node of the model. Observe reads the other
+// fields through the cluster, so they are empty when the model has no cluster.
+// When a read failed, the field for its reason says why, and the fields that
+// the read fills are empty. Make sure that the reason is "" before you take an
+// empty list for a fact.
 type State struct {
 	// Unread says why the instances and the certificates couldn't be read.
 	// It is "" when they were read. Otherwise Instances, Certificates and
@@ -47,6 +48,16 @@ type State struct {
 	// Nodes has what each node answered at its own address, by the name of
 	// the node.
 	Nodes map[string]Node `json:"nodes"`
+
+	// OwnPools has the storage pools in the own Incus of each node that is no
+	// member of a cluster, by the name of the node and then sorted by name. A
+	// failed join can leave such pools on a node.
+	//
+	// A node that has no pool has an empty list here. A node has no entry when
+	// its Incus is part of a cluster, when the node doesn't answer, and when
+	// its pools couldn't be read. An earlier version of Virga didn't read these
+	// pools, so a model from that version has no entry for any node.
+	OwnPools map[string][]OwnPool `json:"own_pools,omitempty"`
 
 	// Instances are the instances of every project, in the order in which
 	// Incus lists them.
@@ -229,6 +240,19 @@ type Node struct {
 	// lookup of that name failed. Nothing was asked at the address then, so
 	// the node can be on or off. It is "" otherwise.
 	Unresolved string `json:"unresolved,omitempty"`
+}
+
+// OwnPool is one storage pool in the own Incus of a node that is no member of a
+// cluster.
+type OwnPool struct {
+	// Name is the name of the pool.
+	Name string `json:"name"`
+
+	// UsedBy has the URL of each thing that uses the pool, as Incus gives it,
+	// such as "/1.0/instances/web". It is empty when Incus knows of nothing
+	// that uses the pool. The storage under the pool can still hold data that
+	// Incus doesn't know of.
+	UsedBy []string `json:"used_by,omitempty"`
 }
 
 // Instance is one instance of the cluster, of any project. It has the

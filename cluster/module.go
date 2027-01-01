@@ -187,12 +187,13 @@ func (Module) Differences(c *model.Cluster) []module.Line {
 //
 // Observe asks every node of c at the node's own address, all at the same time:
 // whether something accepts a connection there, and whether the Incus there
-// says that it is clustered. If c has a cluster, Observe also reads through the
-// cluster. It reads the storage pools with their status on each member and the
-// managed networks with the parent of each physical one on each member, and
-// then the instances of every project, the certificates that the cluster trusts
-// and the volumes of each pool. The read of one node, the read of the pools and
-// networks, and the read of the other lists have [module.RequestTimeout] each.
+// says that it is clustered. If it isn't, Observe also asks it for its storage
+// pools. If c has a cluster, Observe also reads through the cluster. It reads
+// the storage pools with their status on each member and the managed networks
+// with the parent of each physical one on each member, and then the instances
+// of every project, the certificates that the cluster trusts and the volumes of
+// each pool. The read of one node, the read of the pools and networks, and the
+// read of the other lists have [module.RequestTimeout] each.
 //
 // kept is the document that the module kept about the cluster, which becomes
 // the Kept of the part.
@@ -207,7 +208,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	}
 
 	s := emptyLists()
-	s.Nodes, s.Kept = map[string]Node{}, list
+	s.Nodes, s.OwnPools, s.Kept = map[string]Node{}, map[string][]OwnPool{}, list
 
 	var (
 		mu sync.Mutex
@@ -216,12 +217,15 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	for name, node := range c.Nodes {
 		wg.Go(func() {
-			n := observeNode(ctx, t.To(c, name), node.Address)
+			n, pools := observeNode(ctx, t.To(c, name), node.Address)
 
 			mu.Lock()
 			defer mu.Unlock()
 
 			s.Nodes[name] = n
+			if pools != nil {
+				s.OwnPools[name] = pools
+			}
 		})
 	}
 
@@ -480,26 +484,49 @@ func poolsUnread(c *model.Cluster, member string) []string {
 	return lines
 }
 
-// observeNode probes the node's address, then asks its own GET /1.0, within RequestTimeout.
-func observeNode(ctx context.Context, t *module.Target, address string) Node {
+// observeNode probes the node's address, then asks its own GET /1.0 and, when it isn't clustered, its pools, within RequestTimeout. The pools are nil when they weren't read.
+func observeNode(ctx context.Context, t *module.Target, address string) (Node, []OwnPool) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
 	n := probeNode(ctx, address)
 	if !n.Answers {
-		return n
+		return n, nil
 	}
 
 	srv, err := t.Incus(ctx, "https://"+address)
 	if err != nil {
 		n.Unread = module.WhyUnread(ctx, "the read", err)
 
-		return n
+		return n, nil
 	}
 
 	n.Clustered = srv.IsClustered()
+	if n.Clustered {
+		return n, nil
+	}
 
-	return n
+	// The step that needs the pools reads them itself, and says then why it can't.
+	pools, _ := readOwnPools(srv)
+
+	return n, pools
+}
+
+// readOwnPools lists the pools of srv, a node's own Incus that isn't clustered, by name.
+func readOwnPools(srv incus.InstanceServer) ([]OwnPool, error) {
+	listed, err := srv.GetStoragePools()
+	if err != nil {
+		return nil, err
+	}
+
+	pools := make([]OwnPool, 0, len(listed))
+	for _, pool := range listed {
+		pools = append(pools, OwnPool{Name: pool.Name, UsedBy: pool.UsedBy})
+	}
+
+	slices.SortFunc(pools, func(a, b OwnPool) int { return strings.Compare(a.Name, b.Name) })
+
+	return pools, nil
 }
 
 // probeNode reads whether something accepts a connection at address, within DialTimeout, and asks nothing over it.
