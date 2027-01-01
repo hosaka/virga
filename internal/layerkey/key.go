@@ -301,11 +301,10 @@ func once(staged func() ([]Input, []string, error)) func() ([]Input, []string, e
 	}
 }
 
-// installed is data of [layer.Installed]. It has the interface's names only if a node's isn't the default one.
+// installed is data of [layer.Installed]. It has the interface's name only if that isn't the default one.
 func installed(d Data, modules []module.Module) ([]Input, []string, error) {
 	applications := map[string][]string{}
 	interfaces := map[string]string{}
-	renamed := false
 
 	for _, n := range d.Topology.Nodes {
 		seeds := module.SeedsOf(modules, d.Topology, n.Name)
@@ -316,7 +315,11 @@ func installed(d Data, modules []module.Module) ([]Input, []string, error) {
 		}
 
 		applications[n.Name], interfaces[n.Name] = seeds.Applications, name
-		renamed = renamed || name != seed.DefaultInterface
+	}
+
+	shared, err := seed.SharedInterface(d.Topology.Nodes, interfaces)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	seeded, err := json.Marshal(applications)
@@ -326,7 +329,7 @@ func installed(d Data, modules []module.Module) ([]Input, []string, error) {
 
 	inputs := []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", seeded)}
 
-	if renamed {
+	if shared != seed.DefaultInterface {
 		named, err := json.Marshal(interfaces)
 		if err != nil {
 			return nil, nil, fmt.Errorf("the interface: %w", err)

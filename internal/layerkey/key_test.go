@@ -305,6 +305,26 @@ func TestInstalledRefusesTwoInterfaces(t *testing.T) {
 	}
 }
 
+// numbered is a mod that needs the interface br0 on node-1 and br1 on every other node.
+type numbered struct{ mod }
+
+func (numbered) Seeds(_ *topology.Topology, node string) module.Seeds {
+	if node == "node-1" {
+		return module.Seeds{Interfaces: []string{"br0"}}
+	}
+
+	return module.Seeds{Interfaces: []string{"br1"}}
+}
+
+func TestInstalledRefusesAnInterfaceThatDiffersByNode(t *testing.T) {
+	want := "layer installed: the modules name the interface br0 for node-1 and br1 for node-2, and the nodes of a virtual environment have one name for it"
+
+	manifests, err := layerkey.Wanted(layer.Installed, data(), []module.Module{numbered{mod{name: "m"}}}, fakeCoder{})
+	if err == nil || err.Error() != want || manifests != nil {
+		t.Errorf("Wanted = %d manifests, %v, want none and %q", len(manifests), err, want)
+	}
+}
+
 func TestWantedIncludesThePowerModule(t *testing.T) {
 	layerkey.SetPackageOf(t, byName)
 
