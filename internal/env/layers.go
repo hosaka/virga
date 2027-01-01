@@ -334,6 +334,19 @@ func (e *Env) SetRelease(version string) error {
 	return nil
 }
 
+// SetInterface stores name as the interface's name of the environment and sets
+// the Interface of e. It installs nothing.
+func (e *Env) SetInterface(name string) error {
+	err := e.Project.SetKeys(map[string]string{keyInterface: name})
+	if err != nil {
+		return err
+	}
+
+	e.Interface = name
+
+	return nil
+}
+
 // Running returns the names of the nodes whose machines run, in the order of
 // the topology. It returns nil when none runs. It asks the Incus server once
 // for each node.

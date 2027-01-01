@@ -38,6 +38,7 @@
 package env
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -52,6 +53,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/tls"
 
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/topology"
 )
@@ -77,6 +79,7 @@ const (
 	keyCertificate = "user.virga.client.certificate"
 	keyKey         = "user.virga.client.key"
 	keyFrom        = "user.virga.from"
+	keyInterface   = "user.virga.interface"
 )
 
 // Spec says what [Create] creates an environment from.
@@ -126,6 +129,11 @@ type Env struct {
 	// is deleted and created again under the same name gets another ID.
 	// Release is the version of IncusOS that Virga installs on the nodes.
 	Name, ID, Release string
+
+	// Interface is the name of the network interface that the nodes were
+	// installed with. It is seed.DefaultInterface when the project stores
+	// none.
+	Interface string
 
 	// From is the directory that the environment was created from, as the
 	// From of Spec gave it. It is "" when the project stores none.
@@ -238,7 +246,7 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		return nil, err
 	}
 
-	e := &Env{Name: s.Name, Release: s.Release, Topology: s.Topology, Settings: s.Settings, From: s.From}
+	e := &Env{Name: s.Name, Release: s.Release, Interface: seed.DefaultInterface, Topology: s.Topology, Settings: s.Settings, From: s.From}
 	if e.Name == "" {
 		e.Name = s.Topology.Name
 	}
@@ -413,6 +421,7 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 		Name:              name,
 		ID:                keys[keyID],
 		Release:           keys[keyRelease],
+		Interface:         cmp.Or(keys[keyInterface], seed.DefaultInterface),
 		From:              keys[keyFrom],
 		ClientCertificate: []byte(keys[keyCertificate]),
 		ClientKey:         []byte(keys[keyKey]),
