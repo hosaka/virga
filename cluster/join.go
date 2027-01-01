@@ -247,7 +247,10 @@ pool as Pending, the cluster doesn't have it yet. Virga then adds no source for 
 and the join doesn't wait for it.
 
 The join ends when every member can reach every other member. It doesn't wait for a member
-that was down already when Virga made the plan.`,
+that was down already when Virga made the plan.
+
+If the join fails because a physical network was created after Virga made the plan,
+abandon the operation and run the join again, since a resume can't recover it.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
