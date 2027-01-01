@@ -248,6 +248,9 @@ type OwnPool struct {
 	// Name is the name of the pool.
 	Name string `json:"name"`
 
+	// Driver is the name of the driver of the pool, such as "zfs".
+	Driver string `json:"driver"`
+
 	// UsedBy has the URL of each thing that uses the pool, as Incus gives it,
 	// such as "/1.0/instances/web". It is empty when Incus knows of nothing
 	// that uses the pool. The storage under the pool can still hold data that
@@ -363,6 +366,15 @@ type Driver struct {
 	// its storage_supported_drivers. A pool that isn't remote is a local
 	// pool.
 	Remote bool `json:"remote"`
+
+	// Listed is true when Incus has the driver in its
+	// storage_supported_drivers. If it is false, Incus didn't say whether the
+	// driver is remote. A driver other than linstor then has Remote false,
+	// although its pool can be on shared storage.
+	//
+	// An earlier version of Virga didn't record this, so in a model from that
+	// version Listed is false for every driver.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // Volume is one custom volume on a local pool, which is a storage pool whose

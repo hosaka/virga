@@ -521,7 +521,7 @@ func readOwnPools(srv incus.InstanceServer) ([]OwnPool, error) {
 
 	pools := make([]OwnPool, 0, len(listed))
 	for _, pool := range listed {
-		pools = append(pools, OwnPool{Name: pool.Name, UsedBy: pool.UsedBy})
+		pools = append(pools, OwnPool{Name: pool.Name, Driver: pool.Driver, UsedBy: pool.UsedBy})
 	}
 
 	slices.SortFunc(pools, func(a, b OwnPool) int { return strings.Compare(a.Name, b.Name) })
@@ -771,7 +771,7 @@ func instanceNetworks(devices map[string]map[string]string) []string {
 	return slices.Compact(names)
 }
 
-// driversOf is each pool's driver, remote for linstor and when the server's supported drivers say so.
+// driversOf is each pool's driver, remote for linstor and when the server's supported drivers say so, and whether those have it.
 func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo) map[string]Driver {
 	remote := map[string]bool{}
 	for _, d := range supported {
@@ -779,9 +779,12 @@ func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo)
 	}
 
 	drivers := map[string]Driver{}
+
 	for _, p := range pools {
+		isRemote, listed := remote[p.Driver]
+
 		// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
-		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || remote[p.Driver]}
+		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || isRemote, Listed: listed}
 	}
 
 	return drivers

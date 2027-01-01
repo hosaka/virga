@@ -66,10 +66,10 @@ func TestTheSummaryOfAJoin(t *testing.T) {
 func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 	const (
 		joins   = "joins node-3 to the cluster of node-1"
-		general = "caution: deletes each unused pool in node-3's own Incus that the cluster module answers the join for, which destroys the data there"
+		general = "caution: deletes each unused pool in node-3's own Incus that the cluster module answers the join for, which destroys the data there. No pool on shared storage is deleted"
 	)
 
-	data, scratch := cluster.OwnPool{Name: "data"}, cluster.OwnPool{Name: "scratch"}
+	data, scratch := cluster.OwnPool{Name: "data", Driver: "zfs"}, cluster.OwnPool{Name: "scratch", Driver: "zfs"}
 
 	for name, tc := range map[string]struct {
 		pools    []cluster.OwnPool // nil when they weren't read
@@ -79,7 +79,8 @@ func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 		want     []string
 	}{
 		"data and scratch":                                {pools: []cluster.OwnPool{data, scratch}, want: []string{joins, "caution: deletes the pool data in node-3's own Incus, which destroys the data there"}},
-		"data and local":                                  {pools: []cluster.OwnPool{data, {Name: "local"}}, want: []string{joins, "caution: deletes the pools data and local in node-3's own Incus, which destroys the data there"}},
+		"data and local":                                  {pools: []cluster.OwnPool{data, {Name: "local", Driver: "zfs"}}, want: []string{joins, "caution: deletes the pools data and local in node-3's own Incus, which destroys the data there"}},
+		"data on ceph":                                    {pools: []cluster.OwnPool{{Name: "data", Driver: "ceph"}}, want: []string{joins}},
 		"scratch alone":                                   {pools: []cluster.OwnPool{scratch}, want: []string{joins}},
 		"pools that weren't read":                         {want: []string{joins, general}},
 		"none before the failed join":                     {pools: []cluster.OwnPool{}, resumed: true, want: []string{joins, general}},
@@ -105,6 +106,12 @@ func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) { requireSummary(t, p, tc.want...) })
 	}
+
+	// Without a driver in the model the step deletes no pool.
+	resumed := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	resumed.SetResumed(true)
+	cluster.Bootstrap.With(cluster.BootstrapArgs{}).Plan(resumed, nodes(3))
+	requireSummary(t, resumed, "forms a cluster of node-1, node-2, node-3, founded by node-1")
 }
 
 func TestTheSummaryOfARemoval(t *testing.T) {
