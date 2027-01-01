@@ -188,7 +188,9 @@ func takesPartInJoin(m module.Module) bool {
 // the name of a pool whose source Virga itself gives. Those are the pools of the
 // first and the third kind of keys above. The step deletes each such pool with
 // everything under it, whatever source it has. The step leaves every other pool
-// alone. If the node is a member already, the step deletes nothing.
+// alone. It asks a member for the pools of the cluster when it runs, and leaves a
+// pool alone that the member lists as Pending or doesn't list. If the node is a
+// member already, the step deletes nothing.
 //
 // In each of these cases the join stops and the step deletes no pool:
 //
@@ -489,6 +491,11 @@ func clearStep(c *model.Cluster, node string, members, own []string, byModule ma
 				return answered(nil, err)
 			}
 
+			inCluster, err := poolsInCluster(srv, own)
+			if err != nil {
+				return err
+			}
+
 			err = clearCertificates(srv, node, a.Say)
 			if err != nil {
 				return err
@@ -501,7 +508,7 @@ func clearStep(c *model.Cluster, node string, members, own []string, byModule ma
 
 			listed := func(name string) Driver { return driverOf(name, server.Environment.StorageSupportedDrivers) }
 
-			return clearPools(joining, node, own, byModule, listed, a.Say)
+			return clearPools(joining, node, inCluster, byModule, listed, a.Say)
 		},
 		Done: func(c *model.Cluster) error {
 			err := noLeftover(node)(c)
@@ -580,6 +587,20 @@ func clearCertificates(srv incus.InstanceServer, node string, say func(text stri
 	}
 
 	return nil
+}
+
+// poolsInCluster are those of own that the cluster has by what srv, a member, lists now. The model of the plan can be older, or lack the pools' statuses.
+func poolsInCluster(srv incus.InstanceServer, own []string) ([]string, error) {
+	listed, err := srv.GetStoragePools()
+	if err != nil {
+		return nil, answered(nil, err)
+	}
+
+	lacks := func(name string) bool {
+		return !slices.ContainsFunc(listed, func(pool api.StoragePool) bool { return pool.Name == name && hasPool(pool.Status) })
+	}
+
+	return slices.DeleteFunc(slices.Clone(own), lacks), nil
 }
 
 // clearPools deletes the pools of srv, node's own Incus, that are in the join's way, judged by driver, and says each. It deletes none when one of them must stay.
@@ -726,7 +747,7 @@ func userOf(ref string) (kind, name string) {
 	return kind, name
 }
 
-// noPoolInTheWay holds when node is a member or its own Incus has no pool that own or byModule has.
+// noPoolInTheWay holds when node is a member or its own Incus has no pool that byModule has and none of own that the cluster has. Each of own counts as one that the cluster has while the cluster's pools weren't read.
 func noPoolInTheWay(node string, own []string, byModule map[string]string) model.Check {
 	return func(c *model.Cluster) error {
 		_, member := c.Members[node]
@@ -734,7 +755,9 @@ func noPoolInTheWay(node string, own []string, byModule map[string]string) model
 			return nil
 		}
 
-		pools, read := From(c).OwnPools[node]
+		s := From(c)
+
+		pools, read := s.OwnPools[node]
 		if !read {
 			return fmt.Errorf("the pools in %s's own Incus weren't read", node)
 		}
@@ -743,7 +766,9 @@ func noPoolInTheWay(node string, own []string, byModule map[string]string) model
 
 		for _, pool := range pools {
 			_, ofModule := byModule[pool.Name]
-			if ofModule || slices.Contains(own, pool.Name) {
+			inCluster := clusterHas(c, pool.Name) || s.PoolsUnread != ""
+
+			if ofModule || inCluster && slices.Contains(own, pool.Name) {
 				names = append(names, pool.Name)
 			}
 		}
@@ -988,12 +1013,17 @@ func unusedBySection(s Settings, pool, source, node string) error {
 	return nil
 }
 
-// clusterHas says whether c's cluster has the Incus pool named pool, as Incus judges it at a join: its status for the cluster isn't Pending. A pool without that status, as an earlier Virga recorded it, counts as one that the cluster has.
+// clusterHas says whether c's cluster has the Incus pool named pool. A pool without a status for the cluster, as an earlier Virga recorded it, counts as one that the cluster has.
 func clusterHas(c *model.Cluster, pool string) bool {
 	s := From(c)
 	_, ok := s.Pools[pool]
 
-	return ok && s.PoolStatuses[pool] != api.StoragePoolStatusPending
+	return ok && hasPool(s.PoolStatuses[pool])
+}
+
+// hasPool says whether a cluster has a pool that it lists with status, as Incus judges it at a join.
+func hasPool(status string) bool {
+	return status != api.StoragePoolStatusPending
 }
 
 // poolsJoinedOn is PoolsCreatedOn(member) over the pools that the cluster has in the model it judges.

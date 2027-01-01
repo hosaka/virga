@@ -374,6 +374,7 @@ func TestClearCertificate(t *testing.T) {
 		certificate("node-3", api.CertificateTypeServer, "f3", node),
 		certificate("node-3", api.CertificateTypeClient, "c3", node),
 	})
+	listPools(node)
 
 	joining := fake.NewNode(t)
 	joining.Handle("/1.0", server("node-3", false))
@@ -462,13 +463,24 @@ func listing(drivers ...api.ServerStorageDriverInfo) api.Server {
 	return s
 }
 
-// runClear runs the clear step of node-3 in the plan planOf builds from c. The fake of node-1 lists members and the drivers zfs and ceph, after change, and node-3's own Incus answers as s and has pools.
+// inCluster is a member's answer on the cluster's pools, with each of names there as status.
+func inCluster(status string, names ...string) []api.StoragePool {
+	var pools []api.StoragePool
+	for _, name := range names {
+		pools = append(pools, api.StoragePool{Name: name, Status: status})
+	}
+
+	return pools
+}
+
+// runClear runs the clear step of node-3 in the plan planOf builds from c. The fake of node-1 lists members, the drivers zfs and ceph, and four pools that are Created, after change. node-3's own Incus answers as s and has pools.
 func runClear(t *testing.T, c *model.Cluster, members []string, s api.Server, pools []api.StoragePool, planOf func(c *model.Cluster) *plan.Plan, change ...func(first *fake.Node)) cleared {
 	t.Helper()
 
 	first, node := fake.NewNode(t), fake.NewNode(t)
 	first.Handle("/1.0", listing(api.ServerStorageDriverInfo{Name: "zfs"}, api.ServerStorageDriverInfo{Name: "ceph", Remote: true}))
 	first.Handle("/1.0/certificates", []api.Certificate{})
+	first.Handle("/1.0/storage-pools", inCluster(api.StoragePoolStatusCreated, "bulk", "data", "local", "shared"))
 
 	var listed []api.ClusterMember
 	for _, name := range members {
@@ -541,6 +553,30 @@ func TestClearLeavesAPoolTheClusterLacks(t *testing.T) {
 	}
 }
 
+// A model that an earlier Virga recorded has no status of a pool for the cluster, so the plan counts each as one that the cluster has.
+func TestClearLeavesAPoolThatIsPendingOnTheMember(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lists []api.StoragePool
+		want  []string
+	}{
+		"data Pending": {inCluster(api.StoragePoolStatusPending, "data"), nil},
+		"no data":      {inCluster(api.StoragePoolStatusCreated, "local"), nil},
+		"data Errored": {inCluster(api.StoragePoolStatusErrored, "data"), []string{"DELETE /1.0/storage-pools/data"}},
+	} {
+		c := twoPools(t)
+		cluster.From(c).PoolStatuses = nil
+
+		got := runClear(t, c, []string{"node-1"}, server("node-3", false), []api.StoragePool{{Name: "data", Driver: "zfs"}}, func(c *model.Cluster) *plan.Plan {
+			return joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+		}, func(first *fake.Node) { first.Handle("/1.0/storage-pools", tc.lists) })
+		if got.err != nil {
+			t.Errorf("with %s on the member, Do: %v", name, got.err)
+		}
+
+		requireNames(t, "deletes with "+name+" on the member", got.deleted, tc.want)
+	}
+}
+
 // resumedBootstrap is the plan of a resumed bootstrap, built from c.
 func resumedBootstrap(c *model.Cluster) *plan.Plan {
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
@@ -587,6 +623,16 @@ func TestClearDeletesNothingWhenTheDriversAreNotRead(t *testing.T) {
 
 			return http.StatusInternalServerError, "boom"
 		})
+	})
+	requireRefused(t, got, "boom")
+}
+
+func TestClearDeletesNothingWhenTheClustersPoolsAreNotRead(t *testing.T) {
+	got := runClear(t, twoPools(t), []string{"node-1"}, server("node-3", false), []api.StoragePool{{Name: "data", Driver: "zfs"}}, func(c *model.Cluster) *plan.Plan {
+		return joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+	}, func(first *fake.Node) {
+		first.Handle("/1.0/certificates", []api.Certificate{certificate("node-3", api.CertificateTypeServer, "f3", first)})
+		first.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
 	})
 	requireRefused(t, got, "boom")
 }
@@ -739,6 +785,16 @@ func TestClearIsDoneWithoutAPoolInTheWay(t *testing.T) {
 
 		requireCheck(t, done(c), tc.want)
 	}
+
+	// The model that Done judges can have another status of data than the plan's.
+	c := twoPools(t)
+	s := cluster.From(c)
+	s.OwnPools["node-3"] = []cluster.OwnPool{{Name: "data", Driver: "zfs"}}
+	s.PoolStatuses["data"] = api.StoragePoolStatusPending
+	requireCheck(t, done(c), "")
+
+	s.Pools, s.PoolStatuses, s.PoolsUnread = map[string]map[string]cluster.Pool{}, nil, "no route"
+	requireCheck(t, done(c), "node-3's own Incus has the pool data")
 }
 
 // joinFakes are the fakes of node-1, a member, and node-3, whose PUT /1.0/cluster answer sets, with the step that joins node-3 in a plan others take part in.
