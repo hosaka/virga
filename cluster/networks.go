@@ -71,15 +71,19 @@ func sameParent(c *model.Cluster, n NetworkSettings) error {
 			continue
 		}
 
-		has := "the parent " + parents[member]
-		if parents[member] == "" {
-			has = "no parent"
-		}
-
-		errs = append(errs, fmt.Errorf("network %s has %s on %s, and the topology gives it %s. A parent that differs by node can't be described", n.Name, has, member, n.Parent))
+		errs = append(errs, fmt.Errorf("network %s has %s on %s, and the topology gives it %s. A parent that differs by node can't be described", n.Name, parentText(parents[member]), member, n.Parent))
 	}
 
 	return join(errs)
+}
+
+// parentText says which parent a member has, for an error.
+func parentText(parent string) string {
+	if parent == "" {
+		return "no parent"
+	}
+
+	return "the parent " + parent
 }
 
 // hasNetwork says whether the cluster has the physical network named network as Created.
@@ -87,10 +91,13 @@ func hasNetwork(s *State, network string) bool {
 	return slices.Contains(s.PhysicalNetworks, network) && networkStatus(s, network) == api.NetworkStatusCreated
 }
 
-// parentsOn holds when node has the parent of each network of s that the cluster has. A model without parents, as an earlier Virga recorded it, passes.
+// parentsOn holds when node has the parent of each network of s that the cluster has, and fails when the networks weren't listed. A model without parents, as an earlier Virga recorded it, passes.
 func parentsOn(node string, s Settings) model.Check {
 	return func(c *model.Cluster) error {
 		state := From(c)
+		if len(s.Networks) > 0 && state.NetworksUnread != "" {
+			return fmt.Errorf("the cluster's networks weren't read: %s", state.NetworksUnread)
+		}
 
 		var errs []error
 
@@ -106,7 +113,7 @@ func parentsOn(node string, s Settings) model.Check {
 			case unread:
 				errs = append(errs, fmt.Errorf("network %s's parent on %s wasn't read: %s", n.Name, node, why))
 			case read && parent != n.Parent:
-				errs = append(errs, fmt.Errorf("network %s has the parent %s on %s, and the topology gives it %s. Set the parent on %s, or remove the member and install the node again", n.Name, parent, node, n.Parent, node))
+				errs = append(errs, fmt.Errorf("network %s has %s on %s, and the topology gives it %s. Set the parent on %s, or remove the member and install the node again", n.Name, parentText(parent), node, n.Parent, node))
 			}
 		}
 
