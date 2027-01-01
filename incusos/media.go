@@ -74,7 +74,9 @@ node once it is installed. This is client.crt of your Incus client. If your clie
 another certificate for the cluster's remote, name the remote with --remote.
 
 The command refuses a node whose hardware still has a field that virga init left out. It
-fails if the index of the release isn't signed by the IncusOS project.
+also refuses a node whose hardware.network has no interface, bond or VLAN with a name
+that a module's section of the topology names. It fails if the index of the release isn't
+signed by the IncusOS project.
 
 The image has the file mode 0600, so that only you can read it, because it may hold a
 password or a private key. A file that exists isn't overwritten. A build that fails leaves
