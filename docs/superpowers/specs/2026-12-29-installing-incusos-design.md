@@ -72,10 +72,16 @@ type Seeder interface {
 
 type Seeds struct {
 	Applications []string
+	Interfaces   []string
 }
 ```
 
 linstor adds `incus-linstor` to every node, the diskless ones as well, when the topology has its section, [linstor](2026-12-29-module-linstor-design.md). Every install takes the modules' part: a build of `installed`, `virga env reinstall`, a harness's `c.Reinstall` and the media of a real node, [incusos](2026-12-29-module-incusos-design.md). A module can be asked for a node the topology doesn't list. What the modules add is in the key of `installed`, [Layers and the cache](2026-12-29-layers-design.md).
+
+`Interfaces` are the names of the network devices that a module needs on the node, such as the parent of a `physical` network, [cluster](2026-12-29-module-cluster-design.md#the-networks-of-the-section). `module.SeedsOf` has each name once. What a name means depends on the kind of node, and the field's doc comment says so:
+
+- **A virtual node has one interface, and it takes the name.** `network.yaml` above has `uplink`, which is the name when no module gives one. When the modules give two different names, every build of a virtual environment from the topology refuses before it creates anything: `the modules name the interfaces br0 and br1 for node-1, and a virtual node has one interface`. A reinstall of one node, `virga env reinstall` or a harness's `c.Reinstall`, refuses when the name differs from the one that the environment was installed with, since the node would then differ from the others.
+- **A real node can have several.** Each name must be an interface, a bond or a VLAN in the node's `hardware.network`, and `virga incusos media` refuses a node that lacks one, [incusos](2026-12-29-module-incusos-design.md). IncusOS gives Incus a device of that name for each of the three kinds, [Assumptions about upstream](../../UPSTREAM.md).
 
 ## Installing a node
 

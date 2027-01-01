@@ -15,6 +15,7 @@ The cluster module owns the cluster as Incus sees it: forming it, joining and re
 | every storage pool's status for the cluster, `pool_statuses`, below | `status` in the list `GET /1.0/storage-pools?recursion=1` |
 | each pool's driver, and whether that driver is remote | `GET /1.0/storage-pools?recursion=1`, and `GET /1.0`'s `storage_supported_drivers`. The driver `linstor` is remote whatever that list says, since a server leaves it out from LINSTOR's setup until its Incus restarts. |
 | the managed networks of the project `default`, of which the model has the names of those with the type `physical`, `physical_networks` | `GET /1.0/networks?recursion=1` |
+| the `parent` of each `physical` network on each member. A member that doesn't answer leaves its parent unread, with the reason, and that is no error of the observation. | `GET /1.0/networks/<name>?target=<member>`, since the list of the networks leaves the parent out |
 | the custom volumes of each pool that isn't remote, each with its project and the member it's on | `GET /1.0/storage-pools/<pool>/volumes?recursion=1&all-projects=true`, for every pool |
 | which project an instance's custom volumes are in, the default project's when its own has `features.storage.volumes` off | `GET /1.0/projects`, when a local pool has a custom volume |
 | whether anything answers at each node's address, or the name in it that didn't resolve | a connection to its port 8443 |
@@ -31,7 +32,7 @@ An instance runs while its status is `Running` or `Ready`, which Incus gives in 
 
 ## Its section of the topology
 
-The cluster module's section of a topology lists the pools every member has, [The topology](2026-12-29-topology-design.md). The storage under a pool can differ from node to node. Here node-1 has a drive for each of two pools, and the other nodes have none:
+The cluster module's section of a topology lists the pools every member has, and the `physical` networks with their parent, [The networks of the section](#the-networks-of-the-section), [The topology](2026-12-29-topology-design.md). The storage under a pool can differ from node to node. Here node-1 has a drive for each of two pools, and the other nodes have none:
 
 ```yaml
 modules:
@@ -76,6 +77,30 @@ The gate `topology` of bootstrap and join refuses a section that Virga can't cre
 - **`local_quota`** is the quota that every volume of the pool in `local` has. When the quotas differ, the key is left out, and the output of the command names each volume with its quota.
 - **`created_by` is never set,** since Incus doesn't say who created a pool.
 - **Incus's pool `local`, the pools on LINSTOR and every pool with another driver** are left out and named. A `zfs` pool that the section can't express is refused with the reason, such as a source of neither form, or another number of drives from node to node.
+
+### The networks of the section
+
+A list `networks` beside `pools` names each `physical` network of the cluster and its parent:
+
+```yaml
+modules:
+  cluster:
+    networks:
+      - name: uplink
+        parent: br0
+```
+
+| Key | What it says |
+|---|---|
+| `name` | the name of the `physical` network in Incus, in the project `default` |
+| `parent` | the device that is the network's `parent` on every member: an interface, a bond or a VLAN of the node's IncusOS network configuration |
+
+- **Virga doesn't create the network.** The code of the repository does, once for each member with a target and then for the cluster. So the list has none of the network's other keys.
+- **The parent is one name for all members.** On IncusOS the operator names each interface, bond and VLAN, and Incus sees a device of that name whatever the hardware under it is, [Assumptions about upstream](../../UPSTREAM.md). A cluster whose members differ can't be described. A map of exceptions by node, `parents: {node-3: eno1}`, is the way to open that later.
+- **The gate `topology` refuses** an entry without a name or without a parent, and two entries with the same name.
+- **A join answers from the list,** and a gate of the join compares the list with the cluster, [`virga cluster join <node>`](#virga-cluster-join-node).
+- **The module gives the parents to a node's seeds.** It implements `module.Seeder` and returns the parents of the list, each once, as the interfaces that the node must have, [Installing IncusOS](2026-12-29-installing-incusos-design.md#the-seeds). A virtual node's interface gets that name, and `virga incusos media` refuses a real node that lacks it, [incusos](2026-12-29-module-incusos-design.md).
+- **`virga init --cluster` writes an entry** for each `physical` network whose parent was read on every member and is the same on all. Every other one is named as outside the topology, with each member's parent or why it wasn't read: `the topology has no place for the physical network uplink, whose parent is br0 on node-1 and node-2 and bond0 on node-3. Virga refuses a join to the cluster, and a virtual copy lacks the network`.
 
 ## Its checks
 
@@ -223,11 +248,12 @@ Whether the node can join is decided by what its own Incus says and whether the 
 
 On a formed real cluster the plan notes the certificate that the node presents and that nothing has verified, [Real clusters](2026-12-29-real-clusters-design.md).
 
-**The member's own config** is what Incus asks a joining member for, a value of each member-specific key of the pools and networks that exist. The step sends three kinds of answer, in this order:
+**The member's own config** is what Incus asks a joining member for, a value of each member-specific key of the pools and networks that exist. The step sends four kinds of answer, in this order:
 
 1. For each pool of the section that the cluster has, the source that the topology gives the pool on the node. Bootstrap makes its plan before the cluster is formed, so its joins can't ask which pools the cluster has. They answer for the pools that the bootstrap creates, those without `created_by: code`.
 2. What each module that implements `cluster.MemberConfigurer` answers, in bootstrap's joins too.
 3. For each other pool that the cluster has, the source that the members have in common. A join of bootstrap has none of these.
+4. For each network of the section that the cluster has, its `parent`, with the entity `network`. A join of bootstrap has none of these, since the code creates the networks after it.
 
 ```go
 // package cluster
@@ -256,7 +282,24 @@ A pool whose creation failed is one that the cluster has, also while it is `Pend
 
 When the members have no source for the pool `local`, the refusal ends with the same last sentence as the one for its two sources. The gate `topology` refuses that name in the section, so only a module can answer for that pool.
 
-linstor answers for its Incus pool. No module of Virga answers for a network, and one kind of network needs it: on a cluster with a `physical` network Incus refuses the join with `Invalid value for network "uplink" option "parent": Required value`, unless a module of yours answers for its `parent`. Incus has created the pools on the node by then, so the node's own Incus keeps its local pool, and each later try fails with `Config key "source" is cluster member specific` until that pool is deleted on the node. Phase 13b has the join answer for it, [Phase 13b: a node of a plain cluster is replaced](2026-12-28-phase-13-a-node-is-replaced-design.md#phase-13b-a-node-of-a-plain-cluster-is-replaced).
+linstor answers for its Incus pool, and the cluster module answers for the `physical` networks of its section. Without the answer Incus refuses the join with `Invalid value for network "uplink" option "parent": Required value`. Incus has created the pools on the node by then, so the node's own Incus keeps them, and each later try fails with `Config key "source" is cluster member specific` until they are deleted on the node, [Assumptions about upstream](../../UPSTREAM.md). So the join has a gate and one more piece of work in its clear step:
+
+- **The gate `networks of the cluster`** refuses the join before anything changed:
+
+| What the model has | What the gate says |
+|---|---|
+| a `physical` network that the section lacks | `the cluster has the physical network dmz, and the cluster section of the topology doesn't list it. Add the network to the section, with its parent` |
+| a member that is `Online` with another parent | `network uplink has the parent bond0 on node-2, and the topology gives it br0. A parent that differs by node can't be described` |
+| no networks, since they couldn't be listed | `the cluster's networks weren't read: <why>` |
+
+  It passes over a member whose parent wasn't read, and over a network of the section that the cluster lacks.
+- **A network that the cluster has is one with the status `Created`.** Incus passes over every other network when a node joins, one that is `Pending` or `Errored` for the cluster, `clusterInitMember` in `cmd/incusd/api_cluster.go`. So the join sends no answer for such a network and the gate doesn't judge it. The plan has a note for it, as for a `Pending` pool: `network <network> is Pending for the cluster, so <node> doesn't get it. Somebody must define <network> on <node> before the network is created`.
+- **A network that a module answers for is the module's.** A module answers for a network when one of its keys has the entity `network`, the network's name and the key `parent`, as for a pool outside the section. The gate doesn't ask the section for such a network. When the section lists it too, the gate refuses: `network uplink is in the cluster section of the topology, and a module answers the join for it. Take it out of the section`.
+- **The clear step deletes the pools that are in the join's way** in the node's own Incus, before the join's request: each pool there that has the name of a pool of the cluster and that nothing uses. The gate `node <node> can join` has refused a node whose Incus is clustered before that, so these are pools of a node that is no member.
+  - **Each such pool blocks the join, whatever its source.** Incus updates a pool that exists on the node, and that update refuses every request with a member-specific key, changed or not, [Assumptions about upstream](../../UPSTREAM.md). So the step goes by the name alone, and a pool with another name is never deleted.
+  - **A pool that something uses stops the step,** with a refusal of its own that names the pool and what uses it: `node-1's own Incus has the pool data, which the instance web and 2 volumes use. The join can't create the cluster's pool data over it. Delete them on node-1, or install the node again`.
+  - **The deletion destroys data.** Incus runs `zfs destroy -r` on the pool's dataset, and `zpool destroy` when the source is a whole pool. That nothing uses the pool is Incus's view only, and the dataset can hold what Incus doesn't know. So when the model has the node's own pools, the step's line names each pool that it deletes, and the confirmation of a real cluster shows them. A resume has a model that is older than the failed join, and keeps the general line.
+  - **Networks and projects can stay on the node too.** Incus sets the node up in this order and reverts nothing: the server's configuration, the pools, the networks of the project `default`, the projects, then the other networks. A network that exists is updated, and that update refuses a member-specific key only when its value changed. So a left network with the list's parent is expected not to block a later join, and one with another parent is expected to. The step deletes no network, unless phase 13b sees the second case after a failed join of Virga's own.
 
 **A volume in `local` that still holds an earlier pool** makes Incus refuse the join with `Provided ZFS pool (or dataset) isn't empty`. For a pool of the section the storage step is done on such a node, since the volume is there, and Virga deletes no volume. The join fails, and the pools that Incus created on the node before the refused one stay there. A former member gets into this state when its Incus alone was reset, with `POST /1.0/applications/incus/:factory-reset` of its IncusOS API. The reset deletes Incus's database, and the membership with it, and leaves `local` with its volumes. A node that was removed and neither installed again nor reset is refused earlier, by the gate `node <node> can join`, because its Incus is still clustered.
 

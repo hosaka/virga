@@ -41,7 +41,7 @@ A layer's key is a hash of the key of the layer below, the layer's data and the 
 | Layer | Its data | What builds it |
 |---|---|---|
 | `empty` | the topology without its `release` and `modules`, and the host settings | `hosaka.cc/virga/env` |
-| `installed` | the release, and the applications the loaded modules add to each node's seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md) | `hosaka.cc/virga/install` |
+| `installed` | the release, and what the loaded modules add to each node's seeds, its applications and the name of its interface, [Installing IncusOS](2026-12-29-installing-incusos-design.md) | `hosaka.cc/virga/install` |
 | a declared layer | the arguments of each intent, the file of each command that carries out an operation of the build, and the topology's section of each module that builds it. Where one of them works on the staged copy, [Working with your HCL](2026-12-29-seam-design.md), an input `file <path>` for each staged file too. | the module that owns each intent and every loaded module that takes part in one, itself or through another module's hook, [The module interface](2026-12-29-module-interface-design.md), and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, [cluster](2026-12-29-module-cluster-design.md). Where one of them works on the staged copy, the package of each environment file's writer too. |
 
 The code is what the layer actually depends on, package by package:
