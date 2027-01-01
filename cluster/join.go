@@ -193,12 +193,10 @@ func takesPartInJoin(m module.Module) bool {
 // In each of these cases the join stops and the step deletes no pool:
 //
 //   - Something uses one of the pools that are in the way.
-//   - One of them has a driver that is remote in the Drivers of the [State],
-//     such as ceph. Its deletion can delete what the cluster has outside the
-//     node.
-//   - One of them has a driver of which the Drivers don't tell whether it is
-//     remote. They tell it of no driver when a bootstrap is planned before the
-//     cluster is formed.
+//   - One of them has a remote driver, such as ceph. Its deletion can delete
+//     what the cluster has outside the node.
+//   - One of them has a driver that a member doesn't list, so Virga can't tell
+//     whether it is remote. The step asks the member when it runs.
 //   - The node has a pool whose source a module returns.
 //
 // Join refuses the node when the cluster has a physical network whose parent
@@ -408,30 +406,65 @@ func addClearStep(p *plan.Plan, c *model.Cluster, a JoinArgs, members []string, 
 	}
 
 	_, byModule := modulesConfig(p, c, a)
-	found, read := From(c).OwnPools[a.Node]
-	known, _ := inTheWay(a.Node, found, own, byModule, From(c).Drivers)
 	step := clearStep(c, a.Node, members, own, byModule)
+	known, more := namedByModel(c, a.Node, own, byModule)
 
 	// On a resume c is older than the failed join, which can have left pools that c lacks.
 	if p.Resumed() {
-		known, read, step.Say = nil, false, clearSays(a.Node, nil)
+		known, more, step.Say = nil, true, clearSays(a.Node, nil)
 	}
 
 	_, member := c.Members[a.Node]
-	deletes := slices.ContainsFunc(slices.Collect(maps.Values(From(c).Drivers)), knownLocal)
-	unknown := !read && !member && !p.Finished(joinName(a.Node))
-
-	if len(known) > 0 || unknown && deletes {
+	if !member && !p.Finished(joinName(a.Node)) && (len(known) > 0 || more) {
 		p.Caution(clearCaution(a.Node, known))
 	}
 
 	p.Step(step)
 }
 
+// namedByModel are the names of the pools that the clear step of node deletes as far as c can tell, and without one whether the step can still delete a pool.
+func namedByModel(c *model.Cluster, node string, own []string, byModule map[string]string) (known []string, more bool) {
+	s := From(c)
+
+	pools, read := s.OwnPools[node]
+	if !read {
+		return nil, true
+	}
+
+	byName := map[string]Driver{}
+	for _, d := range s.Drivers {
+		byName[d.Name] = d
+	}
+
+	inModel := func(name string) Driver {
+		d, ok := byName[name]
+		if !ok {
+			return driverOf(name, nil)
+		}
+
+		return d
+	}
+
+	known, err := inTheWay(node, pools, own, byModule, inModel)
+	if err == nil {
+		return known, false
+	}
+
+	// The member that the step asks can list a driver that c can't tell.
+	possible, _ := inTheWay(node, pools, own, byModule, func(name string) Driver {
+		d := inModel(name)
+		d.Listed = true
+
+		return d
+	})
+
+	return nil, len(possible) > 0
+}
+
 // clearStep deletes what an earlier join left of node, unless node is a member: the server certificates named node in the trust store, then the pools in node's own Incus that are in the join's way. own are the pools that the cluster module itself answers the join for, and byModule names the module that answers for a pool.
 func clearStep(c *model.Cluster, node string, members, own []string, byModule map[string]string) plan.Step {
-	address, drivers := c.Nodes[node].Address, From(c).Drivers
-	known, _ := inTheWay(node, From(c).OwnPools[node], own, byModule, drivers)
+	address := c.Nodes[node].Address
+	known, _ := namedByModel(c, node, own, byModule)
 
 	return plan.Step{
 		Name: "clear what an earlier join left of " + node,
@@ -442,13 +475,18 @@ func clearStep(c *model.Cluster, node string, members, own []string, byModule ma
 				return err
 			}
 
-			listed, err := srv.GetClusterMembers()
+			current, err := srv.GetClusterMembers()
 			if err != nil {
 				return answered(nil, err)
 			}
 
-			if slices.ContainsFunc(listed, func(m api.ClusterMember) bool { return m.ServerName == node }) {
+			if slices.ContainsFunc(current, func(m api.ClusterMember) bool { return m.ServerName == node }) {
 				return nil
+			}
+
+			server, _, err := srv.GetServer()
+			if err != nil {
+				return answered(nil, err)
 			}
 
 			err = clearCertificates(srv, node, a.Say)
@@ -461,7 +499,9 @@ func clearStep(c *model.Cluster, node string, members, own []string, byModule ma
 				return err
 			}
 
-			return clearPools(joining, node, own, byModule, drivers, a.Say)
+			listed := func(name string) Driver { return driverOf(name, server.Environment.StorageSupportedDrivers) }
+
+			return clearPools(joining, node, own, byModule, listed, a.Say)
 		},
 		Done: func(c *model.Cluster) error {
 			err := noLeftover(node)(c)
@@ -469,7 +509,7 @@ func clearStep(c *model.Cluster, node string, members, own []string, byModule ma
 				return err
 			}
 
-			return noPoolInTheWay(node, own, byModule, drivers)(c)
+			return noPoolInTheWay(node, own, byModule)(c)
 		},
 	}
 }
@@ -542,8 +582,8 @@ func clearCertificates(srv incus.InstanceServer, node string, say func(text stri
 	return nil
 }
 
-// clearPools deletes the pools of srv, node's own Incus, that are in the join's way, and says each. It deletes none when one of them must stay.
-func clearPools(srv incus.InstanceServer, node string, own []string, byModule map[string]string, drivers map[string]Driver, say func(text string)) error {
+// clearPools deletes the pools of srv, node's own Incus, that are in the join's way, judged by driver, and says each. It deletes none when one of them must stay.
+func clearPools(srv incus.InstanceServer, node string, own []string, byModule map[string]string, driver func(name string) Driver, say func(text string)) error {
 	// A clustered Incus deletes a pool on every member of its cluster.
 	if srv.IsClustered() {
 		return plan.Final(inAnotherCluster(node))
@@ -554,7 +594,7 @@ func clearPools(srv incus.InstanceServer, node string, own []string, byModule ma
 		return answered(nil, err)
 	}
 
-	names, err := inTheWay(node, pools, own, byModule, drivers)
+	names, err := inTheWay(node, pools, own, byModule, driver)
 	if err != nil {
 		return plan.Final(err)
 	}
@@ -571,8 +611,8 @@ func clearPools(srv incus.InstanceServer, node string, own []string, byModule ma
 	return nil
 }
 
-// inTheWay are the names of the pools to delete among pools, which are in node's own Incus: each that own has, byModule lacks, is on no shared storage by drivers, and nothing uses. It fails, without a name, with each pool that byModule has and each other one of own that must stay.
-func inTheWay(node string, pools []OwnPool, own []string, byModule map[string]string, drivers map[string]Driver) ([]string, error) {
+// inTheWay are the names of the pools to delete among pools, which are in node's own Incus: each that own has, byModule lacks, is on no shared storage by what driver tells, and nothing uses. It fails, without a name, with each pool that byModule has and each other one of own that must stay.
+func inTheWay(node string, pools []OwnPool, own []string, byModule map[string]string, driver func(name string) Driver) ([]string, error) {
 	var (
 		names []string
 		errs  []error
@@ -584,7 +624,7 @@ func inTheWay(node string, pools []OwnPool, own []string, byModule map[string]st
 			continue
 		}
 
-		shared := notShared(node, pool, drivers)
+		shared := notShared(node, pool, driver(pool.Driver))
 
 		switch {
 		case ofModule:
@@ -606,25 +646,16 @@ func inTheWay(node string, pools []OwnPool, own []string, byModule map[string]st
 	return names, nil
 }
 
-// notShared holds when drivers, those of the cluster's pools, have the driver of pool as one that Incus lists and that isn't remote, so the deletion of pool stays on node.
-func notShared(node string, pool OwnPool, drivers map[string]Driver) error {
-	for _, d := range drivers {
-		switch {
-		case d.Name != pool.Driver:
-			continue
-		case d.Remote:
-			return fmt.Errorf("%s's own Incus has the pool %s, which has the driver %s. Virga doesn't delete it, since that can delete what the cluster has outside %s. Install %s again", node, pool.Name, pool.Driver, node, node)
-		case knownLocal(d):
-			return nil
-		}
+// notShared holds when Incus lists d, the driver of pool, as one that isn't remote, so the deletion of pool stays on node.
+func notShared(node string, pool OwnPool, d Driver) error {
+	switch {
+	case d.Remote:
+		return fmt.Errorf("%s's own Incus has the pool %s, which has the driver %s. Virga doesn't delete it, since that can delete what the cluster has outside %s. Install %s again", node, pool.Name, pool.Driver, node, node)
+	case !d.Listed:
+		return fmt.Errorf("%s's own Incus has the pool %s, which has the driver %s, and Virga can't tell whether its deletion stays on %s. Install %s again", node, pool.Name, pool.Driver, node, node)
 	}
 
-	return fmt.Errorf("%s's own Incus has the pool %s, which has the driver %s, and Virga can't tell whether its deletion stays on %s. Install %s again", node, pool.Name, pool.Driver, node, node)
-}
-
-// knownLocal says whether Incus lists d as a driver that isn't remote.
-func knownLocal(d Driver) bool {
-	return d.Listed && !d.Remote
+	return nil
 }
 
 // poolInUse says what uses pool in node's own Incus, and the two ways to go on.
@@ -695,8 +726,8 @@ func userOf(ref string) (kind, name string) {
 	return kind, name
 }
 
-// noPoolInTheWay holds when node is a member or its own Incus has no pool that is in the join's way.
-func noPoolInTheWay(node string, own []string, byModule map[string]string, drivers map[string]Driver) model.Check {
+// noPoolInTheWay holds when node is a member or its own Incus has no pool that own or byModule has.
+func noPoolInTheWay(node string, own []string, byModule map[string]string) model.Check {
 	return func(c *model.Cluster) error {
 		_, member := c.Members[node]
 		if member {
@@ -708,9 +739,13 @@ func noPoolInTheWay(node string, own []string, byModule map[string]string, drive
 			return fmt.Errorf("the pools in %s's own Incus weren't read", node)
 		}
 
-		names, err := inTheWay(node, pools, own, byModule, drivers)
-		if err != nil {
-			return err
+		var names []string
+
+		for _, pool := range pools {
+			_, ofModule := byModule[pool.Name]
+			if ofModule || slices.Contains(own, pool.Name) {
+				names = append(names, pool.Name)
+			}
 		}
 
 		if len(names) > 0 {

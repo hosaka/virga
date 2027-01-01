@@ -454,12 +454,20 @@ type cleared struct {
 	err                  error
 }
 
-// runClear runs the clear step of node-3 in the plan planOf builds from c. The fake of node-1 lists members, and node-3's own Incus answers as s and has pools.
-func runClear(t *testing.T, c *model.Cluster, members []string, s api.Server, pools []api.StoragePool, planOf func(c *model.Cluster) *plan.Plan) cleared {
+// listing is a member's answer on GET /1.0, with drivers as what it supports.
+func listing(drivers ...api.ServerStorageDriverInfo) api.Server {
+	s := server("node-1", true)
+	s.Environment.StorageSupportedDrivers = drivers
+
+	return s
+}
+
+// runClear runs the clear step of node-3 in the plan planOf builds from c. The fake of node-1 lists members and the drivers zfs and ceph, after change, and node-3's own Incus answers as s and has pools.
+func runClear(t *testing.T, c *model.Cluster, members []string, s api.Server, pools []api.StoragePool, planOf func(c *model.Cluster) *plan.Plan, change ...func(first *fake.Node)) cleared {
 	t.Helper()
 
 	first, node := fake.NewNode(t), fake.NewNode(t)
-	first.Handle("/1.0", server("node-1", true))
+	first.Handle("/1.0", listing(api.ServerStorageDriverInfo{Name: "zfs"}, api.ServerStorageDriverInfo{Name: "ceph", Remote: true}))
 	first.Handle("/1.0/certificates", []api.Certificate{})
 
 	var listed []api.ClusterMember
@@ -468,6 +476,10 @@ func runClear(t *testing.T, c *model.Cluster, members []string, s api.Server, po
 	}
 
 	first.Handle("/1.0/cluster/members", listed)
+
+	for _, f := range change {
+		f(first)
+	}
 
 	node.Handle("/1.0", s)
 	node.Handle("/1.0/storage-pools", pools)
@@ -529,28 +541,54 @@ func TestClearLeavesAPoolTheClusterLacks(t *testing.T) {
 	}
 }
 
-func TestClearOfABootstrapGoesByThePoolsThatItCreates(t *testing.T) {
-	pools := []api.StoragePool{{Name: "bulk", Driver: "zfs"}, {Name: "data", Driver: "zfs"}, {Name: "local", Driver: "zfs"}}
-	run := func(c *model.Cluster) cleared {
-		c.Topology.Modules["cluster"] = withSection(t, poolsThatDiffer).Modules["cluster"]
+// resumedBootstrap is the plan of a resumed bootstrap, built from c.
+func resumedBootstrap(c *model.Cluster) *plan.Plan {
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	p.SetResumed(true)
+	cluster.Bootstrap.With(cluster.BootstrapArgs{}).Plan(p, c)
 
-		return runClear(t, c, []string{"node-1"}, server("node-3", false), pools, func(c *model.Cluster) *plan.Plan {
-			return bootstrapPlan(c, cluster.BootstrapArgs{})
-		})
+	return p
+}
+
+func TestClearOfABootstrapGoesByThePoolsThatItCreates(t *testing.T) {
+	run := func(change ...func(first *fake.Node)) cleared {
+		// The model is from before the cluster was formed, so it has no driver.
+		c := nodes(3)
+		c.Topology.Modules["cluster"] = withSection(t, poolsThatDiffer).Modules["cluster"]
+		pools := []api.StoragePool{{Name: "bulk", Driver: "zfs"}, {Name: "data", Driver: "zfs"}, {Name: "local", Driver: "zfs"}}
+
+		return runClear(t, c, []string{"node-1"}, server("node-3", false), pools, resumedBootstrap, change...)
 	}
 
-	founded := formed(nodes(3), "node-1")
-	cluster.From(founded).Drivers = map[string]cluster.Driver{"data": zfs}
-
-	got := run(founded)
+	got := run()
 	if got.err != nil {
 		t.Fatalf("Do: %v", got.err)
 	}
 
 	requireNames(t, "deletes", got.deleted, []string{"DELETE /1.0/storage-pools/data"})
 
-	// A model from before the cluster is formed has no driver.
-	requireRefused(t, run(nodes(3)), "node-3's own Incus has the pool data, which has the driver zfs, and Virga can't tell whether its deletion stays on node-3. Install node-3 again")
+	got = run(func(first *fake.Node) { first.Handle("/1.0", listing()) })
+	requireRefused(t, got, "node-3's own Incus has the pool data, which has the driver zfs, and Virga can't tell whether its deletion stays on node-3. Install node-3 again")
+}
+
+func TestClearDeletesNothingWhenTheDriversAreNotRead(t *testing.T) {
+	var reads atomic.Int32
+
+	got := runClear(t, twoPools(t), []string{"node-1"}, server("node-3", false), []api.StoragePool{{Name: "data", Driver: "zfs"}}, func(c *model.Cluster) *plan.Plan {
+		return joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+	}, func(first *fake.Node) {
+		first.Handle("/1.0/certificates", []api.Certificate{certificate("node-3", api.CertificateTypeServer, "f3", first)})
+
+		// The first read is the connection's.
+		first.HandleFunc("/1.0", func(*http.Request) (int, any) {
+			if reads.Add(1) == 1 {
+				return http.StatusOK, listing(api.ServerStorageDriverInfo{Name: "zfs"})
+			}
+
+			return http.StatusInternalServerError, "boom"
+		})
+	})
+	requireRefused(t, got, "boom")
 }
 
 func TestClearRefusesAPoolInUse(t *testing.T) {
@@ -594,13 +632,13 @@ func TestClearRefusesAPoolOfAnotherModule(t *testing.T) {
 	}
 }
 
-// withShared is twoPools with the pool shared outside the section, whose driver the model has as d.
-func withShared(t *testing.T, d cluster.Driver) *model.Cluster {
+// withShared is twoPools with the pool shared outside the section, whose driver the model has as one that isn't remote.
+func withShared(t *testing.T, driver string) *model.Cluster {
 	t.Helper()
 
 	c := twoPools(t)
 	givePool(cluster.From(c), "shared", api.StoragePoolStatusCreated, map[string]cluster.Pool{"node-1": createdFrom("shared")})
-	cluster.From(c).Drivers["shared"] = d
+	cluster.From(c).Drivers["shared"] = cluster.Driver{Name: driver, Listed: true}
 
 	return c
 }
@@ -608,24 +646,21 @@ func withShared(t *testing.T, d cluster.Driver) *model.Cluster {
 func TestClearRefusesAPoolOfARemoteDriver(t *testing.T) {
 	const want = "node-3's own Incus has the pool shared, which has the driver ceph. Virga doesn't delete it, since that can delete what the cluster has outside node-3. Install node-3 again"
 
-	c := withShared(t, cluster.Driver{Name: "ceph", Remote: true, Listed: true})
-	requireRefused(t, clearJoin(t, c, []api.StoragePool{{Name: "data", Driver: "zfs"}, {Name: "shared", Driver: "ceph"}}), want)
-
-	// The driver is that of the node's pool, whatever the cluster's pool of the name has.
-	requireRefused(t, clearJoin(t, c, []api.StoragePool{{Name: "data", Driver: "ceph"}}), strings.Replace(want, "shared", "data", 1))
+	shared := api.StoragePool{Name: "shared", Driver: "ceph"}
+	requireRefused(t, clearJoin(t, withShared(t, "ceph"), []api.StoragePool{{Name: "data", Driver: "zfs"}, shared}), want)
 
 	// The driver comes before what uses the pool, since freeing the pool wouldn't help.
-	requireRefused(t, clearJoin(t, c, []api.StoragePool{{Name: "shared", Driver: "ceph", UsedBy: []string{"/1.0/instances/web"}}}), want)
+	shared.UsedBy = []string{"/1.0/instances/web"}
+	requireRefused(t, clearJoin(t, withShared(t, "ceph"), []api.StoragePool{shared}), want)
+
+	// No member lists linstor from LINSTOR's setup until its Incus restarts.
+	shared = api.StoragePool{Name: "shared", Driver: "linstor"}
+	requireRefused(t, clearJoin(t, withShared(t, "linstor"), []api.StoragePool{shared}), strings.Replace(want, "ceph", "linstor", 1))
 }
 
 func TestClearRefusesAPoolOfAnUnknownDriver(t *testing.T) {
-	const want = "node-3's own Incus has the pool shared, which has the driver ceph, and Virga can't tell whether its deletion stays on node-3. Install node-3 again"
-
-	for name, d := range map[string]cluster.Driver{"the model lacks": zfs, "Incus doesn't list": {Name: "ceph"}} {
-		t.Run(name, func(t *testing.T) {
-			requireRefused(t, clearJoin(t, withShared(t, d), []api.StoragePool{{Name: "data", Driver: "zfs"}, {Name: "shared", Driver: "ceph"}}), want)
-		})
-	}
+	requireRefused(t, clearJoin(t, withShared(t, "truenas"), []api.StoragePool{{Name: "data", Driver: "zfs"}, {Name: "shared", Driver: "truenas"}}),
+		"node-3's own Incus has the pool shared, which has the driver truenas, and Virga can't tell whether its deletion stays on node-3. Install node-3 again")
 }
 
 func TestClearSkipsTheNodesPoolsOfAMember(t *testing.T) {
@@ -690,8 +725,8 @@ func TestClearIsDoneWithoutAPoolInTheWay(t *testing.T) {
 		{[]cluster.OwnPool{}, ""},
 		{[]cluster.OwnPool{{Name: "bulk", Driver: "zfs"}, {Name: "scratch", Driver: "zfs", UsedBy: []string{"/1.0/instances/web"}}}, ""},
 		{[]cluster.OwnPool{{Name: "data", Driver: "zfs"}, {Name: "local", Driver: "zfs"}}, "node-3's own Incus has the pools data and local"},
-		{[]cluster.OwnPool{{Name: "data", Driver: "zfs", UsedBy: []string{"/1.0/instances/web"}}}, "node-3's own Incus has the pool data, which the instance web uses. The join can't create the cluster's pool data over it. Delete it on node-3, or install the node again"},
-		{[]cluster.OwnPool{{Name: "linstor", Driver: "linstor"}}, "node-3's own Incus has the pool linstor, which the linstor module answers the join for. Virga doesn't delete it, since that can delete what the cluster has outside node-3. Install node-3 again"},
+		{[]cluster.OwnPool{{Name: "data", Driver: "zfs", UsedBy: []string{"/1.0/instances/web"}}}, "node-3's own Incus has the pool data"},
+		{[]cluster.OwnPool{{Name: "data", Driver: "ceph"}, {Name: "linstor", Driver: "linstor"}}, "node-3's own Incus has the pools data and linstor"},
 		{nil, "the pools in node-3's own Incus weren't read"},
 	} {
 		c := twoPools(t)

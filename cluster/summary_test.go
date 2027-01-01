@@ -2,6 +2,7 @@ package cluster_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -80,7 +81,9 @@ func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 	}{
 		"data and scratch":                                {pools: []cluster.OwnPool{data, scratch}, want: []string{joins, "caution: deletes the pool data in node-3's own Incus, which destroys the data there"}},
 		"data and local":                                  {pools: []cluster.OwnPool{data, {Name: "local", Driver: "zfs"}}, want: []string{joins, "caution: deletes the pools data and local in node-3's own Incus, which destroys the data there"}},
-		"data on ceph":                                    {pools: []cluster.OwnPool{{Name: "data", Driver: "ceph"}}, want: []string{joins}},
+		"data on linstor":                                 {pools: []cluster.OwnPool{{Name: "data", Driver: "linstor"}}, want: []string{joins}},
+		"data on a driver that the model lacks":           {pools: []cluster.OwnPool{{Name: "data", Driver: "dir"}}, want: []string{joins, general}},
+		"data in use on that driver":                      {pools: []cluster.OwnPool{{Name: "data", Driver: "dir", UsedBy: []string{"/1.0/instances/web"}}}, want: []string{joins}},
 		"scratch alone":                                   {pools: []cluster.OwnPool{scratch}, want: []string{joins}},
 		"pools that weren't read":                         {want: []string{joins, general}},
 		"none before the failed join":                     {pools: []cluster.OwnPool{}, resumed: true, want: []string{joins, general}},
@@ -107,11 +110,13 @@ func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
 		t.Run(name, func(t *testing.T) { requireSummary(t, p, tc.want...) })
 	}
 
-	// Without a driver in the model the step deletes no pool.
-	resumed := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
-	resumed.SetResumed(true)
-	cluster.Bootstrap.With(cluster.BootstrapArgs{}).Plan(resumed, nodes(3))
-	requireSummary(t, resumed, "forms a cluster of node-1, node-2, node-3, founded by node-1")
+	// A bootstrap is planned before the cluster has a driver to tell.
+	const forms = "forms a cluster of node-1, node-2, node-3, founded by node-1"
+
+	c := nodes(3)
+	cluster.From(c).OwnPools["node-3"] = []cluster.OwnPool{data}
+	requireSummary(t, bootstrapPlan(c, cluster.BootstrapArgs{}), forms, general)
+	requireSummary(t, resumedBootstrap(c), forms, strings.ReplaceAll(general, "node-3", "node-2"), general)
 }
 
 func TestTheSummaryOfARemoval(t *testing.T) {

@@ -771,23 +771,28 @@ func instanceNetworks(devices map[string]map[string]string) []string {
 	return slices.Compact(names)
 }
 
-// driversOf is each pool's driver, remote for linstor and when the server's supported drivers say so, and whether those have it.
+// driversOf is each pool's driver, by what a server's supported drivers say of it.
 func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo) map[string]Driver {
-	remote := map[string]bool{}
-	for _, d := range supported {
-		remote[d.Name] = d.Remote
-	}
-
 	drivers := map[string]Driver{}
-
 	for _, p := range pools {
-		isRemote, listed := remote[p.Driver]
-
-		// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
-		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || isRemote, Listed: listed}
+		drivers[p.Name] = driverOf(p.Driver, supported)
 	}
 
 	return drivers
+}
+
+// driverOf is the driver named name, remote for linstor and when supported, a server's supported drivers, say so, and whether those have it.
+func driverOf(name string, supported []api.ServerStorageDriverInfo) Driver {
+	// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
+	driver := Driver{Name: name, Remote: name == "linstor"}
+
+	for _, d := range supported {
+		if d.Name == name {
+			driver.Listed, driver.Remote = true, driver.Remote || d.Remote
+		}
+	}
+
+	return driver
 }
 
 // instanceRef is an instance by project and name, which its own volumes share.
