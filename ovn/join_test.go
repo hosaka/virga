@@ -57,6 +57,7 @@ func joining(change func(c *model.Cluster, s *ovn.State)) *model.Cluster {
 	c.Nodes["node-4"] = model.Node{Address: "10.0.0.14:8443"}
 	system.Nodes["node-4"] = incusos.Node{Release: runs, Ready: true, Drives: []incusos.Drive{{ID: data}}}
 	cluster.From(c).Nodes["node-4"] = cluster.Node{Answers: true}
+	cluster.From(c).OwnPools = map[string][]cluster.OwnPool{"node-4": {}}
 
 	s := ovn.From(c)
 	s.Nodes["node-4"] = ovn.Node{Hostname: "node-4.virga.test"}
@@ -117,7 +118,7 @@ func TestJoinPlan(t *testing.T) {
 	})
 	requireRefusals(t, p, c, map[string]string{})
 	requireNames(t, "entries", entryNames(p), []string{
-		"clear node-4's certificate",
+		"clear what an earlier join left of node-4",
 		enable4,
 		"create pool data on node-4",
 		"create volume data/incus on node-4",
@@ -301,7 +302,7 @@ func TestAResumedJoin(t *testing.T) {
 		live              func(c *model.Cluster, s *ovn.State)
 		chassis, networks string
 	}{
-		"before the step":           {[]string{"clear node-4's certificate"}, asIs, "node-4's OVN service is off", "node-4 isn't a member"},
+		"before the step":           {[]string{"clear what an earlier join left of node-4"}, asIs, "node-4's OVN service is off", "node-4 isn't a member"},
 		"after it":                  {[]string{enable4}, enabled, "", "node-4 isn't a member"},
 		"joined and no chassis yet": {[]string{enable4, "join node-4"}, after(joined, func(_ *model.Cluster, s *ovn.State) { s.Chassis = s.Chassis[:3] }), "node-4 has no chassis of its host name, node-4.virga.test", ""},
 		"networks not started": {[]string{enable4, "join node-4"}, after(joined, func(_ *model.Cluster, s *ovn.State) {

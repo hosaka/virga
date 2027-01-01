@@ -257,7 +257,7 @@ func TestChecksOfAnUnreadMemberList(t *testing.T) {
 		"a join's cluster":             gateOf(t, join, "the cluster is formed"),
 		"a join's node":                gateOf(t, join, "node node-3 can join"),
 		"a join's release":             gateOf(t, join, "release of node-3"),
-		"a join's cleared certificate": stepOf(t, join, "clear node-3's certificate").Done,
+		"a join's cleared certificate": stepOf(t, join, "clear what an earlier join left of node-3").Done,
 		"a removal's lost member":      gateOf(t, remove, "node-3 is lost"),
 		"a removal's majority":         gateOf(t, remove, "the database keeps a majority without node-3"),
 		"a removal":                    stepOf(t, remove, "remove node-3").Done,

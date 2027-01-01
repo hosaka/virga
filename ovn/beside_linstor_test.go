@@ -276,7 +276,7 @@ func TestJoinWithBoth(t *testing.T) {
 		))
 		requireRefusals(t, p, c, map[string]string{})
 		requireNames(t, "entries", entryNames(p), slices.Concat(
-			[]string{"clear node-3's certificate"},
+			[]string{"clear what an earlier join left of node-3"},
 			ofModules(before, first, second),
 			[]string{
 				"create pool data on node-3", "create volume data/incus on node-3",
