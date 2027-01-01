@@ -67,9 +67,16 @@ func sameParent(c *model.Cluster, n NetworkSettings) error {
 	var errs []error
 
 	for _, member := range slices.Sorted(maps.Keys(parents)) {
-		if c.Members[member].Status == Online && parents[member] != n.Parent {
-			errs = append(errs, fmt.Errorf("network %s has the parent %s on %s, and the topology gives it %s. A parent that differs by node can't be described", n.Name, parents[member], member, n.Parent))
+		if c.Members[member].Status != Online || parents[member] == n.Parent {
+			continue
 		}
+
+		has := "the parent " + parents[member]
+		if parents[member] == "" {
+			has = "no parent"
+		}
+
+		errs = append(errs, fmt.Errorf("network %s has %s on %s, and the topology gives it %s. A parent that differs by node can't be described", n.Name, has, member, n.Parent))
 	}
 
 	return join(errs)

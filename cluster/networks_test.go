@@ -76,6 +76,10 @@ func TestNetworksGate(t *testing.T) {
 			change: func(_ *model.Cluster, s *State) { s.PhysicalParents["uplink"]["node-2"] = "bond0" },
 			want:   differs,
 		},
+		"no parent on an Online member": {
+			change: func(_ *model.Cluster, s *State) { s.PhysicalParents["uplink"]["node-2"] = "" },
+			want:   "network uplink has no parent on node-2, and the topology gives it br0. A parent that differs by node can't be described",
+		},
 		"another parent on an Offline member": {
 			change: func(c *model.Cluster, s *State) {
 				c.Members["node-2"] = model.Member{Status: Offline}
