@@ -1025,7 +1025,7 @@ func whyRecreate(empty layerkey.Manifest, stored []layerkey.Manifest) string {
 	return "its empty layer is stale, " + strings.Join(changed, ", ")
 }
 
-// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
+// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on, its interface's name and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
 func (r *Run) restore(ctx context.Context, e *env.Env, m layerkey.Manifest, top *topology.Topology, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
 	if err != nil {
@@ -1050,7 +1050,7 @@ func (r *Run) restore(ctx context.Context, e *env.Env, m layerkey.Manifest, top 
 		top = nil
 	}
 
-	err = e.Restored(ref, m.Kept, m.Release, top)
+	err = e.Restored(ref, m.Kept, m.Release, m.Interface, top)
 	if err != nil {
 		return err
 	}

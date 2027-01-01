@@ -694,6 +694,71 @@ func TestAnInstallRecordsTheInterfacesName(t *testing.T) {
 	}
 }
 
+func TestARestorePutsBackTheInterfacesName(t *testing.T) {
+	const release = "202612151427"
+
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
+	plain := []module.Module{worldModule{w: newWorld()}}
+	lan := []module.Module{onLan{worldModule{w: newWorld()}}}
+
+	// installedBy is the manifests of empty and of installed as modules build them, with recorded as the interface's name.
+	installedBy := func(modules []module.Module, recorded string) []layerkey.Manifest {
+		wanted, err := layerkey.Wanted(layer.Installed, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}}, modules, coder{})
+		if err != nil {
+			t.Fatalf("Wanted: %v", err)
+		}
+
+		wanted[1].Interface = recorded
+
+		return wanted
+	}
+
+	onUplink, onLAN := installedBy(plain, "uplink"), installedBy(lan, "lan")
+	unnamed := installedBy(plain, "")
+
+	type restore struct {
+		modules    []module.Module
+		reuseStale bool
+		want       string
+	}
+
+	for name, tc := range map[string]struct {
+		stored   []layerkey.Manifest
+		restores []restore
+	}{
+		"each of two keys":           {append(onUplink, onLAN[1]), []restore{{lan, false, "lan"}, {plain, false, "uplink"}, {lan, false, "lan"}}},
+		"a manifest without a name":  {append(unnamed, onLAN[1]), []restore{{lan, false, "lan"}, {plain, false, "uplink"}}},
+		"a stale layer that is used": {onLAN, []restore{{plain, true, "lan"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, connected := hostOf(t, top, release, tc.stored)
+
+			for i, restore := range tc.restores {
+				e, err := env.Open(connected, "lab")
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+
+				r, _ := start(t, engine.Options{StateDir: t.TempDir(), Modules: restore.modules})
+
+				err = r.RestoreLayer(t.Context(), e, engine.Layers{Topology: top, Code: coder{}}, "installed", restore.reuseStale)
+				if err != nil {
+					t.Fatalf("restore %d: %v", i+1, err)
+				}
+
+				opened, err := env.Open(connected, "lab")
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+
+				if e.Interface != restore.want || opened.Interface != restore.want {
+					t.Errorf("after restore %d the environment has the interface %s and its project %s, want %s", i+1, e.Interface, opened.Interface, restore.want)
+				}
+			}
+		})
+	}
+}
+
 func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 	const release = "202612151427"
 

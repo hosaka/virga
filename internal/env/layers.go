@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/topology"
 )
@@ -242,10 +243,14 @@ func (e *Env) Taken(ref LayerRef, doc json.RawMessage) error {
 //     module that kept doesn't have is removed.
 //   - It stores release as the release of the environment, unless release is
 //     "".
+//   - It stores iface as the interface's name of the environment, or
+//     seed.DefaultInterface when iface is "". The layer empty has no name, and
+//     neither has a layer that an earlier version of Virga took.
 //   - It stores top as the topology of the environment, unless top is nil.
 //
-// Restored also sets the Release and the Topology of e when it stored them.
-func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release string, top *topology.Topology) error {
+// Restored also sets the Interface of e, and its Release and its Topology when
+// it stored them.
+func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release, iface string, top *topology.Topology) error {
 	set, err := e.keptKeys(kept)
 	if err != nil {
 		return err
@@ -259,6 +264,7 @@ func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release st
 	set[keyLost] = ""
 	set[keyContinue] = ""
 	set[keyUse] = ""
+	set[keyInterface] = cmp.Or(iface, seed.DefaultInterface)
 
 	if release != "" {
 		set[keyRelease] = release
@@ -278,7 +284,7 @@ func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release st
 		return err
 	}
 
-	e.Release = cmp.Or(release, e.Release)
+	e.Release, e.Interface = cmp.Or(release, e.Release), set[keyInterface]
 
 	if top != nil {
 		e.Topology = top
