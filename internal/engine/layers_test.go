@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -23,6 +24,7 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/seam"
+	"hosaka.cc/virga/topology"
 )
 
 // chainNames are the layers chain builds, in order.
@@ -623,6 +625,51 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 		_, err = r.Ensure(t.Context(), connected, want(w))
 		if err != nil || !strings.HasSuffix(out.String(), reused) {
 			t.Errorf("Ensure(%s) that reuses a stale one = %v with the output %q, want it to end with %q", w.Layer, err, out, reused)
+		}
+	}
+}
+
+// onLan is a module that needs the interface lan on every node.
+type onLan struct{ worldModule }
+
+func (onLan) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Interfaces: []string{"lan"}}
+}
+
+func TestAnInstallRecordsTheInterfacesName(t *testing.T) {
+	const release = "202612151427"
+
+	top, modules := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n"), []module.Module{onLan{worldModule{w: newWorld()}}}
+
+	wanted, err := layerkey.Wanted(layer.Installed, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}}, modules, coder{})
+	if err != nil {
+		t.Fatalf("Wanted: %v", err)
+	}
+
+	for _, tc := range []struct {
+		fails error
+		want  string
+	}{{nil, "lan"}, {errors.New("boom"), "uplink"}} {
+		_, connected := hostOf(t, top, release, wanted[:1])
+
+		e, err := env.Open(connected, "lab")
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+
+		engine.SetInstallAll(t, func(context.Context, *env.Env, install.Options) error { return tc.fails })
+
+		target, _ := served(t)
+		r, _ := start(t, engine.Options{Target: target, Modules: modules})
+
+		err = r.Build(t.Context(), e, engine.Layers{Topology: top}, wanted[1])
+		if !errors.Is(err, tc.fails) {
+			t.Fatalf("the build of installed = %v, want %v", err, tc.fails)
+		}
+
+		e, err = env.Open(connected, "lab")
+		if err != nil || e.Interface != tc.want {
+			t.Errorf("after an install that ends with %v the environment has the interface %s, %v, want %s", tc.fails, e.Interface, err, tc.want)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -190,6 +191,16 @@ func SetWaitInterval(t *testing.T, d time.Duration) {
 
 	t.Cleanup(func() {
 		waitInterval = before
+	})
+}
+
+// SetInstallAll sets how the nodes of an environment are installed, for the rest of the test.
+func SetInstallAll(t *testing.T, nodes func(ctx context.Context, e *env.Env, o install.Options) error) {
+	before := installAll
+	installAll = nodes
+
+	t.Cleanup(func() {
+		installAll = before
 	})
 }
 

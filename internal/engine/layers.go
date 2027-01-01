@@ -1096,6 +1096,9 @@ func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layerkey.Manife
 	return nil
 }
 
+// installAll installs the nodes of an environment, a test sets it to one that installs nothing.
+var installAll = install.Nodes
+
 // installNodes pins e to the release version, installs it on every node, records their interface's name and stops every machine.
 func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store, version string) error {
 	if version != e.Release {
@@ -1105,7 +1108,7 @@ func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store
 		}
 	}
 
-	err := install.Nodes(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
+	err := installAll(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
 	if err != nil {
 		return err
 	}
