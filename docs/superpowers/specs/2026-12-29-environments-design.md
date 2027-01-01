@@ -15,7 +15,7 @@ Everything Virga knows about an environment is on its project, as `user.virga.*`
 | `user.virga.id` | a random id from its creation, which operation records name |
 | `user.virga.topology` | the topology the environment was created from, replaced by the setup's at each restore by key, [Layers and the cache](2026-12-29-layers-design.md) |
 | `user.virga.release` | the pinned release, [Releases](2026-12-29-incusos-releases-design.md): the one the environment was installed on, after a restore the one the layer was built on, and after a reinstall the one the other nodes run, [Faults](2026-12-29-faults-design.md). An update doesn't change it. |
-| `user.virga.interface` | the name of the network interface that the nodes were installed with, `uplink` when the project has none. A reinstall that would give a node another name is refused, [Installing IncusOS](2026-12-29-installing-incusos-design.md#the-seeds). |
+| `user.virga.interface` | the name of the network interface that the nodes were installed with, after a restore the one in the layer's manifest, and `uplink` when the project has none. A reinstall that would give a node another name is refused, [Installing IncusOS](2026-12-29-installing-incusos-design.md#the-seeds). |
 | `user.virga.subnet` | the /24 its test LAN uses, [The topology](2026-12-29-topology-design.md) |
 | `user.virga.host` | the host settings it was created with: the storage pool and Secure Boot |
 | `user.virga.layer` | the name and key of the layer its machines currently run from, none while a restore runs |
