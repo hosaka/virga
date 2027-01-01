@@ -694,6 +694,43 @@ func TestAnInstallRecordsTheInterfacesName(t *testing.T) {
 	}
 }
 
+// onBridges is a module that needs the interface br0 on node-1 and br1 on every other node.
+type onBridges struct{ worldModule }
+
+func (onBridges) Seeds(_ *topology.Topology, node string) module.Seeds {
+	if node == "node-1" {
+		return module.Seeds{Interfaces: []string{"br0"}}
+	}
+
+	return module.Seeds{Interfaces: []string{"br1"}}
+}
+
+func TestAnInstallRefusesAnInterfaceThatDiffersByNode(t *testing.T) {
+	const want = "the modules name the interface br0 for node-1 and br1 for node-2, and the nodes of a virtual environment have one name for it"
+
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}, {name: node-2}]\n")
+	_, connected := hostOf(t, top, "202612151427", nil)
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	engine.SetInstallAll(t, func(context.Context, *env.Env, install.Options) error {
+		t.Error("the nodes were installed")
+
+		return nil
+	})
+
+	target, _ := served(t)
+	r, _ := start(t, engine.Options{Target: target, Modules: []module.Module{onBridges{worldModule{w: newWorld()}}}})
+
+	err = r.Build(t.Context(), e, engine.Layers{Topology: top}, layerkey.Manifest{Layer: "installed", Key: "i1"})
+	if err == nil || err.Error() != want || e.Interface != "uplink" {
+		t.Errorf("the build of installed = %v with the interface %s, want %s and uplink", err, e.Interface, want)
+	}
+}
+
 func TestARestorePutsBackTheInterfacesName(t *testing.T) {
 	const release = "202612151427"
 

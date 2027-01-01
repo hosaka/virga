@@ -17,6 +17,7 @@ import (
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/layerset"
 	"hosaka.cc/virga/internal/release"
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -1101,34 +1102,47 @@ var installAll = install.Nodes
 
 // installNodes pins e to the release version, installs it on every node, records their interface's name and stops every machine.
 func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store, version string) error {
+	iface, err := sharedInterface(e, r.modules)
+	if err != nil {
+		return err
+	}
+
 	if version != e.Release {
-		err := e.SetRelease(version)
+		err = e.SetRelease(version)
 		if err != nil {
 			return err
 		}
 	}
 
-	err := installAll(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
+	err = installAll(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
 	if err != nil {
 		return err
 	}
 
-	err = recordInterface(e, r.modules)
-	if err != nil {
-		return err
+	if iface != e.Interface {
+		err = e.SetInterface(iface)
+		if err != nil {
+			return err
+		}
 	}
 
 	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(ctx, stopGrace) })
 }
 
-// recordInterface stores the interface's name that the nodes of e were installed with, which is one name for all of them.
-func recordInterface(e *env.Env, modules []module.Module) error {
-	name, err := install.Interface(e, e.Topology.Nodes[0].Name, modules)
-	if err != nil || name == e.Interface {
-		return err
+// sharedInterface is the name of the network interface that every node of e is installed with under modules.
+func sharedInterface(e *env.Env, modules []module.Module) (string, error) {
+	names := map[string]string{}
+
+	for _, node := range nodesOf(e) {
+		name, err := install.Interface(e, node, modules)
+		if err != nil {
+			return "", err
+		}
+
+		names[node] = name
 	}
 
-	return e.SetInterface(name)
+	return seed.SharedInterface(e.Topology.Nodes, names)
 }
 
 // runIntents starts e, carries out each intent of l in order and stops e.
