@@ -675,6 +675,22 @@ func TestAnInstallRecordsTheInterfacesName(t *testing.T) {
 		if e.Interface != tc.want {
 			t.Errorf("after an install that ends with %v the environment has the interface %s, want %s", tc.fails, e.Interface, tc.want)
 		}
+
+		if tc.fails != nil {
+			continue
+		}
+
+		docs, err := e.Manifests()
+		if err != nil {
+			t.Fatalf("Manifests: %v", err)
+		}
+
+		var stored layerkey.Manifest
+
+		err = json.Unmarshal(docs[env.LayerRef{Name: "installed", Key: wanted[1].Key}], &stored)
+		if err != nil || stored.Interface != tc.want {
+			t.Errorf("the manifest of installed has the interface %q, %v, want %s", stored.Interface, err, tc.want)
+		}
 	}
 }
 

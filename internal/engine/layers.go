@@ -1148,7 +1148,7 @@ func (r *Run) runIntents(ctx context.Context, e *env.Env, l layer.Layer) error {
 	return r.StopEnv(ctx, e, false)
 }
 
-// take snapshots e as the layer of m, with what the modules keep, and makes it the layer e runs from.
+// take snapshots e as the layer of m, with its interface's name and what the modules keep, and makes it the layer e runs from.
 func take(ctx context.Context, e *env.Env, m layerkey.Manifest) error {
 	err := e.Snapshot(env.SnapshotName(refOf(m)))
 	if err != nil {
@@ -1160,7 +1160,7 @@ func take(ctx context.Context, e *env.Env, m layerkey.Manifest) error {
 		return err
 	}
 
-	m.Taken = time.Now().UTC()
+	m.Interface, m.Taken = e.Interface, time.Now().UTC()
 
 	return writeLayer(e, m)
 }
