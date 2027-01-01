@@ -174,7 +174,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 
 		if node != founder {
 			p.Section(node)
-			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, toCreate, nil)
+			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, toCreate, nil, nil)
 		}
 	}
 

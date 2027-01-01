@@ -577,6 +577,24 @@ func TestBootstrapPassesItsGatesHalfway(t *testing.T) {
 	}
 }
 
+func TestBootstrapJoinsAnswerForNoNetwork(t *testing.T) {
+	planOf := func(c *model.Cluster) *plan.Plan { return bootstrapPlan(c, cluster.BootstrapArgs{}) }
+
+	for _, node := range []string{"node-2", "node-3"} {
+		c := toJoin(toJoin(withNetworks(t, node), "node-2"), "node-3")
+
+		gates := namesOf(planOf(c).Gates())
+		if slices.Contains(gates, networksOfJoin) {
+			t.Errorf("the gates of a bootstrap are %q, want no %s", gates, networksOfJoin)
+		}
+
+		got := sentMemberConfig(t, c, node, planOf)
+		if slices.ContainsFunc(got, func(k api.ClusterMemberConfigKey) bool { return k.Entity == "network" }) {
+			t.Errorf("%s joins in a bootstrap with the member config\n%+v\nwant no key of a network", node, got)
+		}
+	}
+}
+
 func TestFormTheCluster(t *testing.T) {
 	node := fake.NewNode(t)
 	node.HandleFunc("/1.0", func(r *http.Request) (int, any) {

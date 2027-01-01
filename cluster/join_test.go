@@ -57,7 +57,7 @@ func TestJoinPlan(t *testing.T) {
 	c := formed(nodes(3), "node-1", "node-2")
 	p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
 
-	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", "drive node-3:data"})
+	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", networksOfJoin, "drive node-3:data"})
 	requireNames(t, "entries", entryNames(p), append(joining("node-3"), "every member reaches the others"))
 	requireNames(t, "notes", p.Notes(), nil)
 	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"node-3 is an online member", "every pool is created on node-3"})
@@ -968,7 +968,7 @@ func TestJoinGateOnTheSources(t *testing.T) {
 
 	cluster.From(asRecorded).Pools["local"] = map[string]cluster.Pool{"node-1": createdFrom("local/incus"), "node-2": createdFrom("local/incus")}
 	requireNames(t, "gates with a pool outside the section", namesOf(joinPlan(asRecorded, cluster.JoinArgs{Node: "node-3"}).Gates()),
-		[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", sourcesGate, outsideGate, "drive node-3:data"})
+		[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", sourcesGate, outsideGate, networksOfJoin, "drive node-3:data"})
 
 	bootstrap := namesOf(bootstrapPlan(asRecorded, cluster.BootstrapArgs{}).Gates())
 	if slices.Contains(bootstrap, sourcesGate) {
@@ -1004,6 +1004,75 @@ func TestBootstrapLeavesAPoolOutsideTheSection(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("node-2 joins in a bootstrap with the member config\n%+v\nwant\n%+v", got, want)
 	}
+}
+
+// networksOfJoin is the gate of a join on the networks of the cluster.
+const networksOfJoin = "networks of the cluster"
+
+// withNetworks is a cluster that node is to join. It has the pool local outside the section, and the section lists the network uplink, which is Created with the parent br0 on each member.
+func withNetworks(t *testing.T, node string) *model.Cluster {
+	t.Helper()
+
+	c := toJoin(recorded(t, "clustered.json"), node)
+	c.Topology.Modules["cluster"] = withSection(t, `pools:
+  - {name: data, driver: zfs, drives: [data]}
+networks:
+  - {name: uplink, parent: br0}`).Modules["cluster"]
+
+	s := cluster.From(c)
+	s.Pools["local"] = map[string]cluster.Pool{}
+	s.PhysicalNetworks, s.NetworkStatuses = []string{"uplink"}, map[string]string{"uplink": api.NetworkStatusCreated}
+	s.PhysicalParents = map[string]map[string]string{"uplink": {}}
+
+	for member := range c.Members {
+		s.Pools["local"][member] = createdFrom("local/incus")
+		s.PhysicalParents["uplink"][member] = "br0"
+	}
+
+	return c
+}
+
+func TestJoinAnswersForTheNetworks(t *testing.T) {
+	c := withNetworks(t, "node-3")
+	planOf := func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}, configurer{}) }
+	requireHold(t, planOf(c).Gates(), c)
+
+	got, want := sentMemberConfig(t, c, "node-3", planOf), []api.ClusterMemberConfigKey{
+		sourceKey("data", "data/incus"),
+		sourceKey("remote", "remote/node-3"),
+		sourceKey("local", "local/incus"),
+		{Entity: "network", Name: "uplink", Key: "parent", Value: "br0"},
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("node-3 joins with the member config\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestJoinNotesANetworkThatIsNotCreated(t *testing.T) {
+	for _, status := range []string{api.NetworkStatusPending, api.NetworkStatusErrored} {
+		c := withNetworks(t, "node-3")
+		s := cluster.From(c)
+		s.PhysicalNetworks, s.NetworkStatuses["dmz"] = []string{"dmz", "uplink"}, status
+
+		p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+		requireHold(t, p.Gates(), c)
+		requireNames(t, "notes with dmz "+status, p.Notes(), []string{
+			"network dmz is " + status + " for the cluster, so node-3 doesn't get it. Somebody must define dmz on node-3 before the network is created",
+		})
+	}
+}
+
+func TestJoinHasTheNetworksGate(t *testing.T) {
+	c := withNetworks(t, "node-3")
+	gates := namesOf(joinPlan(c, cluster.JoinArgs{Node: "node-3"}).Gates())
+	requireNames(t, "gates", gates, []string{
+		"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", outsideGate, networksOfJoin, "drive node-3:data",
+	})
+
+	cluster.From(c).PhysicalParents["uplink"]["node-2"] = "bond0"
+	requireError(t, gateOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}), networksOfJoin)(c),
+		"network uplink has the parent bond0 on node-2, and the topology gives it br0. A parent that differs by node can't be described")
 }
 
 // withOwn is c with node held to certificate as its own.
@@ -1175,6 +1244,7 @@ func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, 
 		n.Handle("/os/1.0/system/storage", osapi.SystemStorage{})
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{})
+		n.Handle("/1.0/networks", []api.Network{})
 		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated, StoragePoolPut: api.StoragePoolPut{Config: map[string]string{"source": "data/incus"}}})
 
 		// A POST asks for a join token.

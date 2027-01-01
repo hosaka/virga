@@ -75,6 +75,11 @@ type MemberConfigurer interface {
 	// such as the source of a pool that it created, or nil when there are
 	// none.
 	//
+	// Virga also adds the parent of each physical network that the section
+	// lists, if the network is Created for the cluster. [Join] refuses the
+	// node when MemberConfig returns the parent of such a network too, so a
+	// network that your module answers for can't be in the section.
+	//
 	// The cluster can also have a pool that is not in that section and
 	// whose source no module returns. For such a pool, [Join] adds the
 	// source that the members have. It refuses the join when they have no
@@ -169,6 +174,14 @@ func takesPartInJoin(m module.Module) bool {
 //   - The keys that [MemberConfigurer.MemberConfig] of each module returns.
 //   - For each other storage pool that the cluster has, the source that the
 //     members with the status Online have in common.
+//   - For each physical network that the cluster section of the topology lists,
+//     the parent that the section gives it, if the network is Created in the
+//     NetworkStatuses of the [State].
+//
+// Join refuses the node when the cluster has a physical network whose parent
+// neither the section nor a module gives, and when a member with the status
+// Online has another parent than the section. It passes over a network that
+// isn't Created, and the node doesn't get that network.
 //
 // If a storage pool is Pending in the PoolStatuses of the [State], the cluster
 // doesn't have the pool yet. Virga itself then adds no source for the pool, and
@@ -219,6 +232,8 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 		p.Gate("sources of the pools outside the topology", func(*model.Cluster) error { return err })
 	}
 
+	p.Gate("networks of the cluster", networksGate(s.settings, modulesConfig(p, c, a)))
+
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
 	p.Summary(fmt.Sprintf("joins %s to the cluster of %s", a.Node, strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return name == a.Node }), ", ")))
@@ -229,8 +244,15 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 		}
 	}
 
+	for _, network := range From(c).PhysicalNetworks {
+		status := networkStatus(From(c), network)
+		if status != api.NetworkStatusCreated {
+			p.Note(pendingNetwork(network, status, a.Node))
+		}
+	}
+
 	pools := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return !clusterHas(c, pool.Name) })
-	joinEntries(p, c, s, a, onlineMembers(c), pools, outside)
+	joinEntries(p, c, s, a, onlineMembers(c), pools, outside, networkAnswers(c, s.settings))
 
 	off := offBeside(c, a.Node)
 	for _, member := range off {
@@ -243,8 +265,8 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Post("every pool is created on "+a.Node, poolsJoinedOn(a.Node))
 }
 
-// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, and the keys outside for the others.
-func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, pools []PoolSettings, outside []api.ClusterMemberConfigKey) {
+// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, the keys outside for the others, and the keys networks.
+func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, pools []PoolSettings, outside, networks []api.ClusterMemberConfigKey) {
 	if c.Nodes[a.Node].OwnCertificate != "" {
 		p.Note(presents(a.Node, c.Nodes[a.Node]))
 	}
@@ -256,7 +278,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 
 	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
-	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, pools, outside)))
+	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, pools, outside, networks)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
 		Check:    every(MemberIs(a.Node, Online), poolsJoinedOn(a.Node)),
@@ -472,15 +494,15 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 	}
 }
 
-// memberConfig is the joining member's own source for each of pools, as s gives it, then what the modules of p answer for it, then the keys outside.
-func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, pools []PoolSettings, outside []api.ClusterMemberConfigKey) []api.ClusterMemberConfigKey {
+// memberConfig is the joining member's own source for each of pools, as s gives it, then what the modules of p answer for it, then the keys outside, then the keys networks.
+func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, pools []PoolSettings, outside, networks []api.ClusterMemberConfigKey) []api.ClusterMemberConfigKey {
 	config := make([]api.ClusterMemberConfigKey, len(pools))
 	for i, pool := range pools {
 		source, _ := s.Source(pool.Name, a.Node)
 		config[i] = sourceKey(pool.Name, source)
 	}
 
-	return append(append(config, modulesConfig(p, c, a)...), outside...)
+	return slices.Concat(config, modulesConfig(p, c, a), outside, networks)
 }
 
 // modulesConfig is what the modules of p answer for a.Node's own config, in their order.

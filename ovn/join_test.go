@@ -112,7 +112,7 @@ func TestJoinPlan(t *testing.T) {
 	p := planOf(t, c, join("node-4"), nil)
 
 	requireNames(t, "gates", gateNames(p), []string{
-		"topology", "the cluster is formed", "node node-4 can join", "release of node-4", "sources of the pools", "drive node-4:data",
+		"topology", "the cluster is formed", "node node-4 can join", "release of node-4", "sources of the pools", "networks of the cluster", "drive node-4:data",
 		leaderGate, giverGate, oldGate,
 	})
 	requireRefusals(t, p, c, map[string]string{})
