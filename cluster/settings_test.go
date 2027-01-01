@@ -37,7 +37,7 @@ func withSection(t *testing.T, section string) *topology.Topology {
 func TestSettingsOf(t *testing.T) {
 	s, err := cluster.SettingsOf(topology.Reference())
 
-	want := cluster.Settings{Pools: []cluster.PoolSettings{{Name: "data", Driver: "zfs", Drives: []string{"data"}}}}
+	want := cluster.Settings{Pools: []cluster.PoolSettings{{Name: "data", Driver: "zfs", Drives: []string{"data"}}}, Networks: []cluster.NetworkSettings{{Name: "uplink", Parent: "uplink"}}}
 	if err != nil || !reflect.DeepEqual(s, want) {
 		t.Fatalf("SettingsOf(Reference()) = %+v, %v, want %+v", s, err, want)
 	}

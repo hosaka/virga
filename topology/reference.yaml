@@ -27,3 +27,6 @@ modules:
       - name: data
         driver: zfs
         drives: [data]     # one drive is zfs-raid0, more need a layout
+    networks:              # the physical networks that the code creates
+      - name: uplink
+        parent: uplink     # the same device on every node
