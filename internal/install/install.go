@@ -253,16 +253,24 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 
 // seeds are the node's seed files, file name to YAML, with the modules' part in them.
 func seeds(e *env.Env, node, mirrorURL string, modules []module.Module) (map[string][]byte, error) {
+	added := module.SeedsOf(modules, e.Topology, node)
+
+	name, err := seed.Interface(node, added.Interfaces)
+	if err != nil {
+		return nil, err
+	}
+
 	files, err := seed.Files(seed.Node{
 		Name:              node,
 		Domain:            e.Topology.Domain,
 		Timezone:          e.Topology.Timezone,
+		Interface:         name,
 		MAC:               e.MAC(node),
 		Address:           e.NodeAddress(node),
 		Gateway:           e.Gateway(),
 		ClientCertificate: string(e.ClientCertificate),
 		MirrorURL:         mirrorURL,
-		Applications:      append([]string{"incus"}, module.SeedsOf(modules, e.Topology, node).Applications...),
+		Applications:      append([]string{"incus"}, added.Applications...),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s: seeds: %w", node, err)
