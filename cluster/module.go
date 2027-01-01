@@ -131,8 +131,8 @@ const (
 //
 // Module implements [module.Module], [module.Observer], [module.Checker],
 // [module.Diagnoser], [module.StatusColumns], [module.Differ],
-// [module.Seeder], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga calls its methods. A module of your
-// own doesn't call them.
+// [module.Seeder], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga calls
+// its methods. A module of your own doesn't call them.
 type Module struct{}
 
 var (
