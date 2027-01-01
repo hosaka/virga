@@ -198,9 +198,12 @@ func takesPartInJoin(m module.Module) bool {
 //     what the cluster has outside the node.
 //   - One of them has a driver that a member doesn't list, so Virga can't tell
 //     whether it is remote. The step asks the member when it runs.
-//   - One of them has the driver zfs, and its source is a whole IncusOS pool.
-//     Its deletion destroys the IncusOS pool, and nothing makes that again.
+//   - One of them has the driver zfs, and its source is a whole zfs pool and no
+//     dataset. Its deletion destroys the zfs pool, which can be a pool of
+//     IncusOS, and nothing makes that again.
 //   - One of them has no source that the step can read.
+//   - One of them has another driver than zfs, such as lvm. Virga can't tell
+//     what its deletion takes with it.
 //   - The node has a pool whose source a module returns.
 //
 // Join refuses the node when the cluster has a physical network whose parent
@@ -233,10 +236,10 @@ A join that failed can also leave storage pools in the node's own Incus, and the
 the next join. Virga deletes each pool there that has the name of a pool that the join
 creates, with everything under it.
 
-Virga stops and deletes none of them if something uses such a pool, or if the pool belongs
-to another module, such as linstor. It does the same if the pool is on shared storage,
-such as Ceph, or takes up a whole IncusOS pool, which nothing makes again. If it can't
-tell where the pool is or whether its storage is shared, it stops too.
+Virga deletes only a pool that has the driver zfs and a dataset as its source, such as
+data/incus. It stops and deletes none of them if one has another driver, takes up a whole
+zfs pool or has a source that Virga can't read. It also stops if something uses one, if
+one belongs to another module, such as linstor, or if its storage can be shared.
 
 The node gets its storage, then it joins. For each storage pool that the cluster has, the
 join gives the node a source, which says where the pool is on that node. If Incus lists a

@@ -412,15 +412,33 @@ func TestClearRefusesAPoolOnAWholePool(t *testing.T) {
 	requireRefused(t, clearJoin(t, withFast(t), []api.StoragePool{ownPool("fast", "ceph", "fast")}),
 		"node-3's own Incus has the pool fast, which has the driver ceph. Virga doesn't delete it, since that can delete what the cluster has outside node-3. Install node-3 again")
 
-	// A source without a slash is a whole pool for zfs alone.
-	got := runClear(t, withFast(t), []string{"node-1"}, server("node-3", false), []api.StoragePool{ownPool("fast", "lvm", "fast")}, func(c *model.Cluster) *plan.Plan {
-		return joinPlan(c, cluster.JoinArgs{Node: "node-3"})
-	}, func(first *fake.Node) { first.Handle("/1.0", listing(api.ServerStorageDriverInfo{Name: "lvm"})) })
-	if got.err != nil {
-		t.Fatalf("Do with fast on lvm: %v", got.err)
+	// A path is the file or the disk of a whole pool.
+	requireRefused(t, clearJoin(t, withFast(t), []api.StoragePool{zfsPool("data"), ownPool("fast", "zfs", "/var/lib/incus/disks/fast.img")}),
+		strings.Replace(want, "whole pool fast", "whole pool /var/lib/incus/disks/fast.img", 1))
+}
+
+func TestClearRefusesAPoolOfAnyOtherDriver(t *testing.T) {
+	run := func(fast api.StoragePool) cleared {
+		return runClear(t, withFast(t), []string{"node-1"}, server("node-3", false), []api.StoragePool{zfsPool("data"), fast}, func(c *model.Cluster) *plan.Plan {
+			return joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+		}, func(first *fake.Node) {
+			first.Handle("/1.0", listing(api.ServerStorageDriverInfo{Name: "zfs"}, api.ServerStorageDriverInfo{Name: "lvm"}, api.ServerStorageDriverInfo{Name: "btrfs"}, api.ServerStorageDriverInfo{Name: "dir"}))
+		})
 	}
 
-	requireNames(t, "deletes with fast on lvm", got.deleted, []string{"DELETE /1.0/storage-pools/fast"})
+	const (
+		begins = "node-3's own Incus has the pool fast, "
+		ends   = ", and Virga can't tell what its deletion takes with it. Install node-3 again"
+	)
+
+	// A source that looks like a dataset changes nothing.
+	for driver, source := range map[string]string{"lvm": "fast", "btrfs": "local/fast", "dir": "/srv/fast"} {
+		requireRefused(t, run(ownPool("fast", driver, source)), begins+"which has the driver "+driver+ends)
+	}
+
+	// The driver comes before what uses the pool, since freeing the pool wouldn't help.
+	requireRefused(t, run(ownPool("fast", "lvm", "fast", "/1.0/instances/web")), begins+"which has the driver lvm"+ends)
+	requireRefused(t, run(ownPool("fast", "lvm", "")), begins+"and Virga can't tell what its source is. Install node-3 again")
 }
 
 func TestClearRefusesAPoolWithoutASource(t *testing.T) {
@@ -448,7 +466,7 @@ func TestClearRefusesANodeOfAnotherCluster(t *testing.T) {
 func TestClearNamesThePoolsThatTheModelHas(t *testing.T) {
 	const (
 		certificates = "delete the server certificates named node-3 that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>, "
-		general      = certificates + "and each unused pool in node-3's own Incus that the cluster module answers the join for, with DELETE /1.0/storage-pools/<pool>. That destroys what is under the pool. No pool on shared storage and no whole IncusOS pool is deleted"
+		general      = certificates + "and each unused pool in node-3's own Incus that the cluster module answers the join for, with DELETE /1.0/storage-pools/<pool>. That destroys what is under the pool. Only a pool that has the driver zfs and a dataset as its source is deleted"
 	)
 
 	data, local := cluster.OwnPool{Name: "data", Driver: "zfs", Source: "data/incus"}, cluster.OwnPool{Name: "local", Driver: "zfs", Source: "local/incus"}
@@ -465,6 +483,7 @@ func TestClearNamesThePoolsThatTheModelHas(t *testing.T) {
 		"data in use beside local":  {[]cluster.OwnPool{{Name: "data", Driver: "zfs", Source: "data/incus", UsedBy: []string{"/1.0/instances/web"}}, local}, false, general},
 		"data on ceph beside local": {[]cluster.OwnPool{{Name: "data", Driver: "ceph", Source: "data"}, local}, false, general},
 		"data whole beside local":   {[]cluster.OwnPool{{Name: "data", Driver: "zfs", Source: "data"}, local}, false, general},
+		"data on dir beside local":  {[]cluster.OwnPool{{Name: "data", Driver: "dir", Source: "/srv/data"}, local}, false, general},
 		"data before a failed join": {[]cluster.OwnPool{data}, true, general},
 	} {
 		c := twoPools(t)
