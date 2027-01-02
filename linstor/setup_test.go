@@ -285,7 +285,7 @@ func TestSetupGates(t *testing.T) {
 
 	addMember := func(node string) func(c *model.Cluster) {
 		return func(c *model.Cluster) {
-			c.Nodes[node] = model.Node{Address: "10.171.2.19:8443"}
+			c.Nodes[node] = model.Node{Address: "10.171.3.19:8443"}
 			c.Members[node] = model.Member{Status: model.Online}
 		}
 	}

@@ -186,7 +186,7 @@ func TestControllerLine(t *testing.T) {
 		"no known instance": {func(c *model.Cluster) {
 			ctl := &linstor.From(c).Controller
 			ctl.Project, ctl.Instance, ctl.Member = "", "", ""
-		}, "1.35.3, at http://10.171.2.101:3370"},
+		}, "1.35.3, at http://10.171.3.101:3370"},
 		"no controller":                 {func(c *model.Cluster) { linstor.From(c).Controller = linstor.Controller{} }, "none, storage.linstor.controller_connection is unset"},
 		"a controller that wasn't read": {func(c *model.Cluster) { silent(c) }, "not read: no route"},
 		"a cluster that gave no answer": {func(c *model.Cluster) { *linstor.From(c), c.Server = linstor.State{}, nil }, "not read: no cluster is formed"},

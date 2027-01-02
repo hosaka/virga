@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/lxc/incus/v7/shared/api"
+
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/topology"
@@ -16,8 +18,9 @@ import (
 // Imported is what [Import] reads from a model of a cluster: the section of the
 // cluster module, and what a topology needs beside it.
 type Imported struct {
-	// Pools are the pools of the section, sorted by name.
-	Pools []PoolSettings
+	// Settings is the section of the cluster module. Its Pools and its
+	// Networks are sorted by name.
+	Settings
 
 	// Drives are the drives that the Pools are on, by the name of the node.
 	Drives map[string][]topology.Drive
@@ -28,6 +31,10 @@ type Imported struct {
 	// Quotas has one sentence for each volume of a pool whose volumes don't
 	// all have the same quota. Such a pool has no LocalQuota.
 	Quotas []string
+
+	// LeftOutNetworks are the physical networks that the section doesn't
+	// get, sorted by name.
+	LeftOutNetworks []LeftOutNetwork
 
 	// Refusals say why the topology can't describe the cluster. A pool with
 	// a refusal is not in Pools.
@@ -48,9 +55,32 @@ type LeftOutPool struct {
 	Sources map[string]string
 }
 
+// LeftOutNetwork is a physical network of the cluster that the section of the
+// cluster module doesn't list, because it isn't Created for the cluster, or
+// because the members don't all have one parent that was read.
+type LeftOutNetwork struct {
+	// Name is the name of the network.
+	Name string
+
+	// Status is the status of the network for the cluster, as
+	// NetworkStatuses of the [State] has it. It is "Created" when the model has
+	// none.
+	Status string
+
+	// Parents has the parent of the network on each member on which it was
+	// read, by the name of the member. It is "" on a member that has none.
+	Parents map[string]string
+
+	// Unread has each member whose parent wasn't read, with the reason, which
+	// is "" when the model has none. It is nil when every parent was read.
+	Unread map[string]string
+}
+
 // Import reads the section of the cluster module from the model c. The section
 // lists each pool with the driver zfs, apart from IncusOS's pool local and the
-// pools in skip, which are the Incus pools that another module owns.
+// pools in skip, which are the Incus pools that another module owns. It also
+// lists each physical network that is Created for the cluster and has one
+// parent, which was read on every member.
 //
 // c must have the parts of the modules cluster and incusos. A part of the
 // cluster that couldn't be read gives a refusal. Import doesn't judge the
@@ -66,6 +96,8 @@ func Import(c *model.Cluster, skip []string) Imported {
 	}
 
 	members := slices.Sorted(maps.Keys(c.Members))
+	got.addNetworks(s, members)
+
 	taken := map[string]bool{} // the names of the drives
 
 	for _, name := range slices.Sorted(maps.Keys(s.Pools)) {
@@ -87,6 +119,42 @@ func Import(c *model.Cluster, skip []string) Imported {
 	}
 
 	return got
+}
+
+// addNetworks puts each physical network that the section can describe into it, and leaves the others out.
+func (got *Imported) addNetworks(s *State, members []string) {
+	for _, name := range s.PhysicalNetworks {
+		left := leftOutNetwork(s, name, members)
+		parents := slices.Compact(slices.Sorted(maps.Values(left.Parents)))
+
+		if left.Status == api.NetworkStatusCreated && left.Unread == nil && len(parents) == 1 && parents[0] != "" {
+			got.Networks = append(got.Networks, NetworkSettings{Name: name, Parent: parents[0]})
+		} else {
+			got.LeftOutNetworks = append(got.LeftOutNetworks, left)
+		}
+	}
+}
+
+// leftOutNetwork is what s has on the parent of the network on each of members.
+func leftOutNetwork(s *State, name string, members []string) LeftOutNetwork {
+	n := LeftOutNetwork{Name: name, Status: networkStatus(s, name), Parents: map[string]string{}}
+
+	for _, member := range members {
+		parent, read := s.PhysicalParents[name][member]
+		if read {
+			n.Parents[member] = parent
+
+			continue
+		}
+
+		if n.Unread == nil {
+			n.Unread = map[string]string{}
+		}
+
+		n.Unread[member] = s.ParentsUnread[name][member]
+	}
+
+	return n
 }
 
 // sourcesOf is the source of the pool on each member, and a refusal for each member on which it wasn't read.

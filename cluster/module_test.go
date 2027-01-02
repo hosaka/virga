@@ -19,6 +19,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/topology"
 )
 
 // server is what a node answers on GET /1.0.
@@ -240,6 +241,47 @@ func TestObserveUnclustered(t *testing.T) {
 
 	if s.Nodes["node-1"] != (cluster.Node{Answers: true}) || len(s.Instances) != 0 || len(s.Pools) != 0 || s.Unread != "" {
 		t.Fatalf("the state is %+v, want node-1 answering unclustered and nothing else", s)
+	}
+}
+
+func TestObserveReadsTheOwnPoolsOfANodeThatIsNoMember(t *testing.T) {
+	nodes := append(fake.NewCluster(t, 1), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t))
+
+	nodes[0].Handle("/1.0", server("node-1", true))
+	nodes[0].Handle("/1.0/cluster/members", []api.ClusterMember{member("node-1", nodes[0], "Online", "Fully operational")})
+	listPools(nodes[0], api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
+
+	// node-2 doesn't answer, node-4's list of pools fails, and node-5 has no pool.
+	nodes[1].Stop()
+
+	for i, n := range nodes[2:] {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+3), false))
+	}
+
+	listPools(nodes[2], api.StoragePool{Name: "scratch", Driver: "dir"}, zfsPool("data", "/1.0/instances/web"))
+	nodes[3].HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+	nodes[4].Handle("/1.0/storage-pools", []api.StoragePool{})
+
+	c := observe(t, envTarget(t, nodes))
+	s := cluster.From(c)
+
+	want := map[string][]cluster.OwnPool{"node-3": {{Name: "data", Driver: "zfs", Source: "data/incus", UsedBy: []string{"/1.0/instances/web"}}, {Name: "scratch", Driver: "dir"}}, "node-5": {}}
+	if !reflect.DeepEqual(s.OwnPools, want) {
+		t.Fatalf("the own pools are %+v, want %+v", s.OwnPools, want)
+	}
+
+	if s.Nodes["node-4"] != (cluster.Node{Answers: true}) {
+		t.Fatalf("node-4, whose pools weren't read, is %+v, want it answering and read", s.Nodes["node-4"])
+	}
+
+	part, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	decoded, err := cluster.Module{}.DecodePart(part)
+	if err != nil || !reflect.DeepEqual(decoded.(*cluster.State).OwnPools, want) {
+		t.Fatalf("the part decodes to %+v, %v, want the own pools %+v", decoded, err, want)
 	}
 }
 
@@ -550,7 +592,7 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 		t.Fatalf("the instances are fixed by %v, want %v: by the volume's member and the instance's project", fixed, kept)
 	}
 
-	drivers := map[string]cluster.Driver{"local": {Name: "zfs"}, "linstor": {Name: "linstor", Remote: true}}
+	drivers := map[string]cluster.Driver{"local": {Name: "zfs", Listed: true}, "linstor": {Name: "linstor", Remote: true, Listed: true}}
 	if !reflect.DeepEqual(got.Drivers, drivers) {
 		t.Fatalf("the drivers are %+v, want %+v", got.Drivers, drivers)
 	}
@@ -744,5 +786,100 @@ func TestObserveReadsThePhysicalNetworks(t *testing.T) {
 	got := cluster.From(observe(t, envTarget(t, nodes)))
 	if got.NetworksUnread != "" || !slices.Equal(got.PhysicalNetworks, []string{"dmz", "uplink"}) {
 		t.Errorf("the physical networks are %q, unread %q, want dmz and uplink", got.PhysicalNetworks, got.NetworksUnread)
+	}
+}
+
+// uplinkAndDMZ are two physical networks as Incus lists them, without their parents.
+var uplinkAndDMZ = []api.Network{
+	{Name: "uplink", Type: "physical", Managed: true, Status: api.NetworkStatusCreated},
+	{Name: "dmz", Type: "physical", Managed: true, Status: api.NetworkStatusErrored},
+}
+
+func TestObserveReadsTheParents(t *testing.T) {
+	nodes := threeMembers(t)[:2]
+	withParent := func(parent string) api.Network {
+		return api.Network{Type: "physical", Managed: true, NetworkPut: api.NetworkPut{Config: map[string]string{"parent": parent}}}
+	}
+
+	for _, n := range nodes {
+		n.Handle("/1.0/cluster/members", []api.ClusterMember{member("node-1", nodes[0], "Online", ""), member("node-2", nodes[1], "Online", "")})
+		n.Handle("/1.0/networks", uplinkAndDMZ)
+		n.Handle("/1.0/networks/uplink", withParent("br0"))
+		n.HandleFunc("/1.0/networks/dmz", func(r *http.Request) (int, any) {
+			if r.URL.Query().Get("target") == "node-2" {
+				return http.StatusInternalServerError, "boom"
+			}
+
+			return http.StatusOK, withParent("br1")
+		})
+	}
+
+	got := cluster.From(observe(t, envTarget(t, nodes)))
+
+	statuses := map[string]string{"uplink": "Created", "dmz": "Errored"}
+	if got.NetworksUnread != "" || !reflect.DeepEqual(got.NetworkStatuses, statuses) {
+		t.Errorf("the statuses of the networks are %v, unread %q, want %v", got.NetworkStatuses, got.NetworksUnread, statuses)
+	}
+
+	parents := map[string]map[string]string{"uplink": {"node-1": "br0", "node-2": "br0"}, "dmz": {"node-1": "br1"}}
+	if !reflect.DeepEqual(got.PhysicalParents, parents) {
+		t.Errorf("the parents are %v, want %v", got.PhysicalParents, parents)
+	}
+
+	unread := map[string]map[string]string{"dmz": {"node-2": "boom"}}
+	if !reflect.DeepEqual(got.ParentsUnread, unread) {
+		t.Errorf("the unread parents are %v, want %v", got.ParentsUnread, unread)
+	}
+
+	for _, target := range []string{"node-1", "node-2"} {
+		want := "GET /1.0/networks/uplink?target=" + target
+		if !slices.Contains(requests(nodes), want) {
+			t.Errorf("the requests lack %s", want)
+		}
+	}
+}
+
+func TestPoolsAreReadWhenAParentIsSlow(t *testing.T) {
+	shorten(t, 100*time.Millisecond, 200*time.Millisecond)
+
+	nodes := threeMembers(t)
+	for _, n := range nodes {
+		n.Handle("/1.0/networks", uplinkAndDMZ[:1])
+		n.HandleFunc("/1.0/networks/uplink", func(*http.Request) (int, any) {
+			time.Sleep(500 * time.Millisecond)
+
+			return http.StatusOK, api.Network{}
+		})
+	}
+
+	s := cluster.From(observe(t, envTarget(t, nodes)))
+
+	for _, member := range []string{"node-1", "node-2", "node-3"} {
+		why := s.ParentsUnread["uplink"][member]
+		if !strings.Contains(why, "the parent's read took over 200ms") || s.Pools["data"][member].Status != "Created" {
+			t.Errorf("on %s the parent is unread %q and the pool %+v, want the parent alone unread", member, why, s.Pools["data"][member])
+		}
+	}
+
+	if !slices.Equal(s.PhysicalNetworks, []string{"uplink"}) || s.NetworksUnread != "" || s.Unread != "" {
+		t.Errorf("the physical networks are %q, unread %q, and the lists unread %q, want uplink and both read", s.PhysicalNetworks, s.NetworksUnread, s.Unread)
+	}
+}
+
+func TestClusterSeedsGiveEachParentOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		topology *topology.Topology
+		want     module.Seeds
+	}{
+		{"two parents", withSection(t, "networks: [{name: a, parent: br0}, {name: b, parent: br1}]"), module.Seeds{Interfaces: []string{"br0", "br1"}}},
+		{"one parent twice", withSection(t, "networks: [{name: a, parent: br0}, {name: b, parent: br0}]"), module.Seeds{Interfaces: []string{"br0"}}},
+		{"no section", &topology.Topology{}, module.Seeds{}},
+		{"a refused section", withSection(t, "networks: [{name: a, parent: br0}, {name: b}]"), module.Seeds{}},
+	} {
+		got := cluster.Module{}.Seeds(tc.topology, "node-1")
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: Seeds = %+v, want %+v", tc.name, got, tc.want)
+		}
 	}
 }

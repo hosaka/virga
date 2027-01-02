@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -52,8 +53,8 @@ type Input struct {
 
 // Manifest is the key of one layer with every input that made the key. [Wanted]
 // computes the manifest that a layer has now. When Virga takes the snapshot of
-// a layer, it stores the manifest with the snapshot as JSON, together with what
-// the modules kept at that moment.
+// a layer, it stores the manifest with the snapshot as JSON, together with the
+// name of the nodes' interface and what the modules kept at that moment.
 //
 // A stored manifest whose Key is the Key of the manifest of now belongs to a
 // current layer.
@@ -76,6 +77,14 @@ type Manifest struct {
 	// Release is the version of the IncusOS release that the layer was
 	// built on. It is "" for the layer empty.
 	Release string `json:"release,omitempty"`
+
+	// Interface is the name of the network interface that the nodes had
+	// when Virga took the snapshot. When Virga goes back to the layer, the
+	// environment gets this name back. It is "" in a manifest that has no
+	// snapshot yet and for the layer empty. An earlier version of Virga
+	// didn't record it, so it is also "" in a manifest from that version.
+	// Virga then takes it for seed.DefaultInterface.
+	Interface string `json:"interface,omitempty"`
 
 	// Inputs are the things that the key is made of, beside the layer's
 	// name and BelowKey.
@@ -209,8 +218,8 @@ var packageOf = func(m module.Module) string {
 // d is the data of the environment, modules are the modules of the setup, and
 // code hashes the Go code. Wanted reads files of the repository and can run go
 // and git, but it doesn't reach the environment and it changes nothing. The
-// manifests have no Kept and no Taken, and every layer above Empty has the
-// Release of d.
+// manifests have no Interface, no Kept and no Taken, and every layer above Empty
+// has the Release of d.
 //
 // In two cases Wanted returns the manifests together with an error, and some of
 // them have no Key. One is an error that wraps [ErrUnknownCode], and the other
@@ -292,6 +301,46 @@ func once(staged func() ([]Input, []string, error)) func() ([]Input, []string, e
 	}
 }
 
+// installed is data of [layer.Installed]. It has the interface's name only if that isn't the default one.
+func installed(d Data, modules []module.Module) ([]Input, []string, error) {
+	applications := map[string][]string{}
+	interfaces := map[string]string{}
+
+	for _, n := range d.Topology.Nodes {
+		seeds := module.SeedsOf(modules, d.Topology, n.Name)
+
+		name, err := seed.Interface(n.Name, seeds.Interfaces)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		applications[n.Name], interfaces[n.Name] = seeds.Applications, name
+	}
+
+	shared, err := seed.SharedInterface(d.Topology.Nodes, interfaces)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	seeded, err := json.Marshal(applications)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the modules' applications: %w", err)
+	}
+
+	inputs := []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", seeded)}
+
+	if shared != seed.DefaultInterface {
+		named, err := json.Marshal(interfaces)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the interface: %w", err)
+		}
+
+		inputs = append(inputs, hashed("the interface", named))
+	}
+
+	return inputs, []string{"hosaka.cc/virga/internal/install"}, nil
+}
+
 // data is the inputs of what l reads and the roots of the code that builds it. With ErrNoStagedCopy they are those without the staged copy's.
 func data(l layer.Layer, d Data, modules []module.Module) ([]Input, []string, error) {
 	switch l {
@@ -311,17 +360,7 @@ func data(l layer.Layer, d Data, modules []module.Module) ([]Input, []string, er
 
 		return []Input{hashed("the topology", topo), hashed("the host settings", host)}, []string{"hosaka.cc/virga/internal/env"}, nil
 	case layer.Installed:
-		seeded := map[string][]string{}
-		for _, n := range d.Topology.Nodes {
-			seeded[n.Name] = module.SeedsOf(modules, d.Topology, n.Name).Applications
-		}
-
-		applications, err := json.Marshal(seeded)
-		if err != nil {
-			return nil, nil, fmt.Errorf("the modules' applications: %w", err)
-		}
-
-		return []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", applications)}, []string{"hosaka.cc/virga/internal/install"}, nil
+		return installed(d, modules)
 	}
 
 	var inputs []Input
@@ -471,8 +510,8 @@ func builders(l layer.Layer, modules []module.Module) []module.Module {
 // command, which has no test.
 //
 // The key is made of name, of the Key of below and of code. The manifest has
-// the Release of below, the inputs of code sorted by name, and no Kept and no
-// Taken. NamedManifest doesn't change code.
+// the Release of below, the inputs of code sorted by name, and no Interface, no
+// Kept and no Taken. NamedManifest doesn't change code.
 func NamedManifest(name string, below Manifest, code []Input) Manifest {
 	inputs := append([]Input{}, code...)
 	slices.SortFunc(inputs, func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })

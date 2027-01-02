@@ -37,7 +37,7 @@ func withSection(t *testing.T, section string) *topology.Topology {
 func TestSettingsOf(t *testing.T) {
 	s, err := cluster.SettingsOf(topology.Reference())
 
-	want := cluster.Settings{Pools: []cluster.PoolSettings{{Name: "data", Driver: "zfs", Drives: []string{"data"}}}}
+	want := cluster.Settings{Pools: []cluster.PoolSettings{{Name: "data", Driver: "zfs", Drives: []string{"data"}}}, Networks: []cluster.NetworkSettings{{Name: "uplink", Parent: "uplink"}}}
 	if err != nil || !reflect.DeepEqual(s, want) {
 		t.Fatalf("SettingsOf(Reference()) = %+v, %v, want %+v", s, err, want)
 	}
@@ -231,5 +231,53 @@ func TestPoolSpecs(t *testing.T) {
 	withoutQuota := []incusos.PoolSpec{{Name: "local", Volume: "data", Quota: 0}}
 	if !reflect.DeepEqual(got, withoutQuota) {
 		t.Fatalf("PoolSpecs(node-2) of a pool in local without a quota = %+v, want %+v", got, withoutQuota)
+	}
+}
+
+func TestSettingsReadTheNetworks(t *testing.T) {
+	s, err := cluster.SettingsOf(withSection(t, "networks: [{name: uplink, parent: br0}, {name: dmz, parent: br0}]"))
+
+	want := []cluster.NetworkSettings{{Name: "uplink", Parent: "br0"}, {Name: "dmz", Parent: "br0"}}
+	if err != nil || !reflect.DeepEqual(s.Networks, want) {
+		t.Fatalf("SettingsOf() = %+v, %v, want the networks %+v", s, err, want)
+	}
+
+	got := s.Parents()
+	if !reflect.DeepEqual(got, []string{"br0"}) {
+		t.Fatalf("Parents() = %q, want br0 once", got)
+	}
+
+	s, err = cluster.SettingsOf(withSection(t, "pools: []"))
+	if err != nil || len(s.Networks) != 0 || len(s.Parents()) != 0 {
+		t.Fatalf("SettingsOf() of a section without networks = %+v, %v, want no networks and no parents", s, err)
+	}
+
+	s = cluster.Settings{Networks: []cluster.NetworkSettings{{Name: "a", Parent: "br1"}, {Name: "b", Parent: "br0"}, {Name: "c", Parent: "br1"}}}
+	got = s.Parents()
+	if !reflect.DeepEqual(got, []string{"br1", "br0"}) {
+		t.Fatalf("Parents() = %q, want br1 and br0 in the order of the list", got)
+	}
+}
+
+func TestSettingsRefuseANetwork(t *testing.T) {
+	const noName = "a network of the cluster section has no name"
+
+	for _, tc := range []struct {
+		section string
+		want    string // the error after its prefix
+	}{
+		{"networks: [{parent: br0}]", noName},
+		{"networks:\n  -\n", noName},
+		{"networks: [{name: uplink}]", "network uplink has no parent"},
+		{"networks: [{name: uplink, parent: br0}, {name: uplink, parent: br1}]", "network uplink is in the cluster section twice"},
+	} {
+		topo := withSection(t, tc.section)
+
+		_, err := cluster.SettingsOf(topo)
+
+		want := "topology " + topo.Name + ": the section of module cluster: " + tc.want
+		if err == nil || err.Error() != want {
+			t.Fatalf("SettingsOf() of %s = %v, want %q", tc.section, err, want)
+		}
 	}
 }

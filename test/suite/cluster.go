@@ -11,6 +11,7 @@ import (
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
@@ -54,6 +55,29 @@ func DatabaseLeader(t *testing.T, srv incus.InstanceServer) string {
 	t.Fatalf("no member of %+v has the role database-leader", members)
 
 	return ""
+}
+
+// CreatePhysicalNetwork creates a physical network as the code of a repository does, with parent on each member of srv's cluster and then for the cluster.
+func CreatePhysicalNetwork(t *testing.T, srv incus.InstanceServer, name, parent string) {
+	t.Helper()
+
+	create := func(srv incus.InstanceServer, config map[string]string) {
+		err := srv.CreateNetwork(api.NetworksPost{Name: name, Type: "physical", NetworkPut: api.NetworkPut{Config: config}})
+		if err != nil {
+			t.Fatalf("creating the network %s: %v", name, err)
+		}
+	}
+
+	members, err := srv.GetClusterMemberNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, member := range members {
+		create(srv.UseTarget(member), map[string]string{"parent": parent})
+	}
+
+	create(srv, nil)
 }
 
 // StartProbe starts a probe on node of environment name, checks its marker and says how long its image took to upload.

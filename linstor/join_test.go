@@ -65,7 +65,7 @@ func requirePart(t *testing.T, c *model.Cluster, gates, entries []string) *plan.
 	// Without the section the module refuses this join.
 	bareGates := without(checkNames(bare.Gates()), "LINSTOR has a section, for node-3")
 	requireNames(t, "gates", checkNames(p.Gates()), append(bareGates, gates...))
-	requireNames(t, "entries", entryNames(p), insertAfter(entryNames(bare), "clear node-3's certificate", entries...))
+	requireNames(t, "entries", entryNames(p), insertAfter(entryNames(bare), "clear what an earlier join left of node-3", entries...))
 	requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
 
 	return p

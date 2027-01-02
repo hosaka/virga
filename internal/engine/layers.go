@@ -17,6 +17,7 @@ import (
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/layerset"
 	"hosaka.cc/virga/internal/release"
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -1025,7 +1026,7 @@ func whyRecreate(empty layerkey.Manifest, stored []layerkey.Manifest) string {
 	return "its empty layer is stale, " + strings.Join(changed, ", ")
 }
 
-// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
+// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on, its interface's name and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
 func (r *Run) restore(ctx context.Context, e *env.Env, m layerkey.Manifest, top *topology.Topology, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
 	if err != nil {
@@ -1050,7 +1051,7 @@ func (r *Run) restore(ctx context.Context, e *env.Env, m layerkey.Manifest, top 
 		top = nil
 	}
 
-	err = e.Restored(ref, m.Kept, m.Release, top)
+	err = e.Restored(ref, m.Kept, m.Release, m.Interface, top)
 	if err != nil {
 		return err
 	}
@@ -1096,21 +1097,52 @@ func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layerkey.Manife
 	return nil
 }
 
-// installNodes pins e to the release version and installs it on every node, then stops every machine.
+// installAll installs the nodes of an environment, a test sets it to one that installs nothing.
+var installAll = install.Nodes
+
+// installNodes pins e to the release version, installs it on every node, records their interface's name and stops every machine.
 func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store, version string) error {
+	iface, err := sharedInterface(e, r.modules)
+	if err != nil {
+		return err
+	}
+
 	if version != e.Release {
-		err := e.SetRelease(version)
+		err = e.SetRelease(version)
 		if err != nil {
 			return err
 		}
 	}
 
-	err := install.Nodes(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
+	err = installAll(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
 	if err != nil {
 		return err
 	}
 
+	if iface != e.Interface {
+		err = e.SetInterface(iface)
+		if err != nil {
+			return err
+		}
+	}
+
 	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(ctx, stopGrace) })
+}
+
+// sharedInterface is the name of the network interface that every node of e is installed with under modules.
+func sharedInterface(e *env.Env, modules []module.Module) (string, error) {
+	names := map[string]string{}
+
+	for _, node := range nodesOf(e) {
+		name, err := install.Interface(e, node, modules)
+		if err != nil {
+			return "", err
+		}
+
+		names[node] = name
+	}
+
+	return seed.SharedInterface(e.Topology.Nodes, names)
 }
 
 // runIntents starts e, carries out each intent of l in order and stops e.
@@ -1130,7 +1162,7 @@ func (r *Run) runIntents(ctx context.Context, e *env.Env, l layer.Layer) error {
 	return r.StopEnv(ctx, e, false)
 }
 
-// take snapshots e as the layer of m, with what the modules keep, and makes it the layer e runs from.
+// take snapshots e as the layer of m, with its interface's name and what the modules keep, and makes it the layer e runs from.
 func take(ctx context.Context, e *env.Env, m layerkey.Manifest) error {
 	err := e.Snapshot(env.SnapshotName(refOf(m)))
 	if err != nil {
@@ -1142,7 +1174,7 @@ func take(ctx context.Context, e *env.Env, m layerkey.Manifest) error {
 		return err
 	}
 
-	m.Taken = time.Now().UTC()
+	m.Interface, m.Taken = e.Interface, time.Now().UTC()
 
 	return writeLayer(e, m)
 }

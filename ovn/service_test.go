@@ -226,7 +226,7 @@ func TestServiceEntries(t *testing.T) {
 	first := serve(nodes[0], switchedOff.changed(config{"database": database})) // switched off by hand
 	second := serve(nodes[1], switchedOff.changed(config{"enabled": true, "database": database}))
 	third := serve(nodes[2], switchedOff.changed(config{
-		"enabled": true, "database": "tcp:10.171.2.50:6642", "ic_chassis": true, "tunnel_address": "10.171.2.13", "tunnel_protocol": "vxlan",
+		"enabled": true, "database": "tcp:10.171.3.50:6642", "ic_chassis": true, "tunnel_address": "10.171.3.13", "tunnel_protocol": "vxlan",
 		"tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca",
 	}))
 
@@ -261,7 +261,7 @@ func TestServiceEntries(t *testing.T) {
 		first.requirePuts(t, switchedOff.changed(on))
 		second.requirePuts(t)
 		third.requirePuts(t, switchedOff.changed(config{
-			"enabled": true, "database": database, "ic_chassis": true, "tunnel_address": "10.171.2.13", "tunnel_protocol": "vxlan",
+			"enabled": true, "database": database, "ic_chassis": true, "tunnel_address": "10.171.3.13", "tunnel_protocol": "vxlan",
 			"tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca",
 		}))
 	}
@@ -287,7 +287,7 @@ func TestServiceEntriesLeaveAMemberThatWorks(t *testing.T) {
 	const name = "enable node-1's OVN service"
 
 	on := switchedOff.changed(config{"enabled": true, "database": database, "tls_client_key": clientKey})
-	other := on.changed(config{"database": "tcp:10.171.2.50:6642"})
+	other := on.changed(config{"database": "tcp:10.171.3.50:6642"})
 
 	for _, tc := range []struct {
 		title           string

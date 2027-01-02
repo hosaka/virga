@@ -625,7 +625,9 @@ func (c *Cluster) waitForPeers(t testing.TB) {
 // operation that brings the node in again, such as virga cluster join.
 //
 // Reinstall fails the test when the other nodes run more than one release, when
-// the topology has no node of that name, and when the install fails.
+// the topology has no node of that name, when the modules give the node another
+// interface's name than the environment's nodes have, and when the install
+// fails.
 func (c *Cluster) Reinstall(t testing.TB, node string) {
 	t.Helper()
 

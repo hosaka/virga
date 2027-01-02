@@ -10,4 +10,4 @@
 
 offer          202612300210 on the channel virga-pinned
 next update    brings IncusOS 202612300210
-images server  http://10.171.0.1:35531/os
+images server  http://10.171.0.1:41875/os

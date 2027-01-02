@@ -193,6 +193,54 @@ func TestMediaRefuses(t *testing.T) {
 	}
 }
 
+func TestMediaRefusesANodeWithoutTheInterface(t *testing.T) {
+	const refused = "node-3: hardware.network has no interface, bond or VLAN named br0, which a module's section of the topology names, such as the parent of a network in the cluster section"
+
+	for _, tc := range []struct {
+		name    string
+		network *osapi.SystemNetworkConfig
+		refused bool
+	}{
+		{"other names", &osapi.SystemNetworkConfig{
+			Interfaces: []osapi.SystemNetworkInterface{{Name: "lan"}},
+			Bonds:      []osapi.SystemNetworkBond{{Name: "bond0"}},
+			VLANs:      []osapi.SystemNetworkVLAN{{Name: "vlan10"}},
+		}, true},
+		{"a WireGuard tunnel", &osapi.SystemNetworkConfig{Wireguard: []osapi.SystemNetworkWireguard{{Name: "br0"}}}, true},
+		{"a loopback", &osapi.SystemNetworkConfig{Loopbacks: []osapi.SystemNetworkLoopback{{Name: "br0"}}}, true},
+		{"an interface", &osapi.SystemNetworkConfig{Interfaces: []osapi.SystemNetworkInterface{{Name: "br0"}}}, false},
+		{"a bond", &osapi.SystemNetworkConfig{Bonds: []osapi.SystemNetworkBond{{Name: "br0"}}}, false},
+		{"a VLAN", &osapi.SystemNetworkConfig{VLANs: []osapi.SystemNetworkVLAN{{Name: "br0"}}}, false},
+		{"no hardware.network", nil, false},
+	} {
+		o := mediaOptions(t, "esp", "seed-data")
+		o.Node = "node-3"
+		o.Seeds = module.Seeds{Interfaces: []string{"br0"}}
+
+		hardware := topology.Hardware{Install: &osseed.Install{Version: "1"}}
+		if tc.network != nil {
+			hardware.Network = &osseed.Network{Version: "1", SystemNetworkConfig: *tc.network}
+		}
+
+		o.Topology.Nodes = append(o.Topology.Nodes, topology.Node{Name: "node-3", Hardware: hardware})
+
+		_, err := incusos.Media(t.Context(), o)
+		if !tc.refused {
+			if err != nil {
+				t.Fatalf("%s: Media = %v, want an image", tc.name, err)
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, op.ErrRefused) || !strings.HasSuffix(err.Error(), refused) {
+			t.Fatalf("%s: Media = %v, want ErrRefused: %s", tc.name, err, refused)
+		}
+
+		expectNoOutput(t, tc.name)
+	}
+}
+
 func TestMediaRefusesLeftOutFields(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -20,6 +20,7 @@ import (
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/internal/substrate"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
@@ -38,6 +39,25 @@ func TestFaultsRefuseANodeTheTopologyLacks(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "node-9") {
 			t.Errorf("%s(node-9) = %v, want an error naming node-9", name, err)
 		}
+	}
+}
+
+// seeder is a module that gives the interface of its name for each node.
+type seeder struct{ module.Module }
+
+func (seeder) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Interfaces: []string{"lan"}}
+}
+
+func TestReinstallRefusesAnotherInterface(t *testing.T) {
+	// No project, so a reinstall that reached one would panic.
+	e := &env.Env{Name: "lab", Topology: topology.Reference(), Interface: "uplink"}
+
+	err := fault.Reinstall(t.Context(), e, "node-1", install.Options{Modules: []module.Module{seeder{}}})
+
+	want := "node-1 would be installed with the interface lan, and the environment's nodes have uplink. Build the environment again"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Reinstall(node-1) = %v, want %s", err, want)
 	}
 }
 
@@ -108,6 +128,7 @@ func updated(t *testing.T) (e *env.Env, host, others *fake.Node, o install.Optio
 		Name:              "lab",
 		Topology:          topology.Reference(),
 		Release:           "100",
+		Interface:         "uplink",
 		Subnet:            netip.MustParsePrefix("127.0.0.0/24"),
 		ClientCertificate: []byte(cert),
 		ClientKey:         []byte(key),

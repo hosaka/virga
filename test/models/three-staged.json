@@ -1,7 +1,7 @@
 {
   "core": {
     "topology": {
-      "name": "sys-cfa1a08b",
+      "name": "sys-4ac30e2f",
       "release": "",
       "domain": "virga.test",
       "timezone": "UTC",
@@ -41,6 +41,12 @@
       },
       "modules": {
         "cluster": {
+          "networks": [
+            {
+              "name": "uplink",
+              "parent": "uplink"
+            }
+          ],
           "pools": [
             {
               "driver": "zfs",
@@ -67,11 +73,11 @@
     "server": {
       "version": "7.8",
       "config": {
-        "cluster.https_address": "10.171.0.12:8443",
+        "cluster.https_address": "10.171.0.11:8443",
         "core.https_address": ":8443"
       },
-      "address": "10.171.0.12:8443",
-      "fingerprint": "96a95b1090b6578f765ce5435f8718533e729b14895218b0f58dfc4a3e015e11"
+      "address": "10.171.0.11:8443",
+      "fingerprint": "f7ce367e21cc7487f6b2d3d8e907c4350b8bca755d220e389ba3b731ef6e4599"
     },
     "members": {
       "node-1": {
@@ -154,7 +160,8 @@
     "drivers": {
       "data": {
         "name": "zfs",
-        "remote": false
+        "remote": false,
+        "listed": true
       }
     },
     "volumes": [],
@@ -162,50 +169,50 @@
       {
         "name": "node-1",
         "type": "server",
-        "fingerprint": "81bf64605f315d2e3826d171bb585c276ab559f3f76677c1681697a2433a4e7e"
+        "fingerprint": "2a7f4fef59f9a1deb4428e42bc62c38686e9ce6448428a8ce32ce8daece90a3c"
       },
       {
         "name": "node-2",
         "type": "server",
-        "fingerprint": "5541c455c96d6932ea51cad776c22fd9b6a9ef78113b62b9a80ac96b4faa2a46"
+        "fingerprint": "e4c2de7a0aa969c6fc92928d5892919d481170a501b865dcab2c02da983efbd5"
       },
       {
         "name": "node-3",
         "type": "server",
-        "fingerprint": "01156fc102db0baa6eba7279847d4e41d4a613419e52d34206015f1302c52245"
+        "fingerprint": "cdb394f48149e5f0b74966f5285934cd787c3678d6bc22e4ccf5dc625a848959"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "873ae6620f45c943db85774771c0816d9cbffe933d7cab3e9917da60f9518baa"
+        "fingerprint": "4bf5c832d28f9e25bb34e0eb1a1df65912c14a6820c677a661cb1b278f7f3129"
       }
     ]
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "873ae6620f45c943db85774771c0816d9cbffe933d7cab3e9917da60f9518baa",
+    "client_fingerprint": "4bf5c832d28f9e25bb34e0eb1a1df65912c14a6820c677a661cb1b278f7f3129",
     "nodes": {
       "node-1": {
         "route": "direct",
         "release": "202612192303",
         "next_release": "202612240411",
         "ready": true,
-        "uptime": 143,
-        "booted": "2026-12-30T12:15:39Z",
+        "uptime": 133,
+        "booted": "2027-01-01T10:51:12Z",
         "boot_spread": 2,
-        "boot_id": "ac132696e30c458dbbfa8d184f815bb1",
+        "boot_id": "057afb698411489cb667a7887756e7ab",
         "update": {
           "auto_reboot": false,
           "channel": "stable",
           "check_frequency": "never",
           "status": "IncusOS has been updated to version 202612240411",
-          "last_check": "2026-12-30T12:16:19.948651497Z",
+          "last_check": "2027-01-01T10:51:53.160006682Z",
           "needs_reboot": true
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:37115/os"
+            "server_url": "http://10.171.0.1:33785/os"
           }
         },
         "applications": {
@@ -258,7 +265,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "873ae6620f45c943db85774771c0816d9cbffe933d7cab3e9917da60f9518baa"
+            "4bf5c832d28f9e25bb34e0eb1a1df65912c14a6820c677a661cb1b278f7f3129"
           ]
         }
       },
@@ -267,22 +274,22 @@
         "release": "202612192303",
         "next_release": "202612240411",
         "ready": true,
-        "uptime": 143,
-        "booted": "2026-12-30T12:15:39Z",
+        "uptime": 132,
+        "booted": "2027-01-01T10:51:13Z",
         "boot_spread": 2,
-        "boot_id": "e29ea076e08f4aa89200a171b4bd78e8",
+        "boot_id": "27648e46075445c3a4937535bda58ef4",
         "update": {
           "auto_reboot": false,
           "channel": "stable",
           "check_frequency": "never",
           "status": "IncusOS has been updated to version 202612240411",
-          "last_check": "2026-12-30T12:16:54.638974153Z",
+          "last_check": "2027-01-01T10:52:26.061864742Z",
           "needs_reboot": true
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:37115/os"
+            "server_url": "http://10.171.0.1:33785/os"
           }
         },
         "applications": {
@@ -335,7 +342,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "873ae6620f45c943db85774771c0816d9cbffe933d7cab3e9917da60f9518baa"
+            "4bf5c832d28f9e25bb34e0eb1a1df65912c14a6820c677a661cb1b278f7f3129"
           ]
         }
       },
@@ -344,22 +351,22 @@
         "release": "202612192303",
         "next_release": "202612240411",
         "ready": true,
-        "uptime": 143,
-        "booted": "2026-12-30T12:15:39Z",
+        "uptime": 132,
+        "booted": "2027-01-01T10:51:13Z",
         "boot_spread": 2,
-        "boot_id": "7f0f428c626a40108c7cf8640ac6fe44",
+        "boot_id": "5c23cecfe5da4ae6a2fbf33c8750693b",
         "update": {
           "auto_reboot": false,
           "channel": "stable",
           "check_frequency": "never",
           "status": "IncusOS has been updated to version 202612240411",
-          "last_check": "2026-12-30T12:17:35.572105109Z",
+          "last_check": "2027-01-01T10:52:58.744814527Z",
           "needs_reboot": true
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:37115/os"
+            "server_url": "http://10.171.0.1:33785/os"
           }
         },
         "applications": {
@@ -412,7 +419,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "873ae6620f45c943db85774771c0816d9cbffe933d7cab3e9917da60f9518baa"
+            "4bf5c832d28f9e25bb34e0eb1a1df65912c14a6820c677a661cb1b278f7f3129"
           ]
         }
       }

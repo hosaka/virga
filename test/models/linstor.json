@@ -51,6 +51,12 @@
       },
       "modules": {
         "cluster": {
+          "networks": [
+            {
+              "name": "uplink",
+              "parent": "uplink"
+            }
+          ],
           "pools": [
             {
               "driver": "zfs",
@@ -71,28 +77,28 @@
     },
     "nodes": {
       "node-1": {
-        "address": "10.171.2.11:8443"
+        "address": "10.171.3.11:8443"
       },
       "node-2": {
-        "address": "10.171.2.12:8443"
+        "address": "10.171.3.12:8443"
       },
       "node-3": {
-        "address": "10.171.2.13:8443"
+        "address": "10.171.3.13:8443"
       }
     },
     "server": {
       "version": "7.8",
       "config": {
-        "cluster.https_address": "10.171.2.12:8443",
+        "cluster.https_address": "10.171.3.13:8443",
         "core.https_address": ":8443",
-        "storage.linstor.controller_connection": "http://10.171.2.101:3370"
+        "storage.linstor.controller_connection": "http://10.171.3.101:3370"
       },
-      "address": "10.171.2.12:8443",
-      "fingerprint": "2ab4922c2a25886c817f6d7bf58153da8cd6a4c7411d06679af421dbddf70654"
+      "address": "10.171.3.13:8443",
+      "fingerprint": "d167a168a894804b8f7f0702d5a0140482e499d86129f508df2b1b53cda93e79"
     },
     "members": {
       "node-1": {
-        "address": "10.171.2.11:8443",
+        "address": "10.171.3.11:8443",
         "roles": [
           "database"
         ],
@@ -105,9 +111,8 @@
         ]
       },
       "node-2": {
-        "address": "10.171.2.12:8443",
+        "address": "10.171.3.12:8443",
         "roles": [
-          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -119,8 +124,9 @@
         ]
       },
       "node-3": {
-        "address": "10.171.2.13:8443",
+        "address": "10.171.3.13:8443",
         "roles": [
+          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -159,7 +165,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T10:26:06.232987934Z",
+        "last_used": "2027-01-01T15:31:12.875249899Z",
         "pools": [
           "remote"
         ],
@@ -178,7 +184,7 @@
         "stop_priority": "",
         "autostart_priority": "100",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-30T10:25:28.241645993Z",
+        "last_used": "2027-01-01T15:30:35.421498989Z",
         "pools": [
           "data"
         ],
@@ -225,50 +231,65 @@
     "drivers": {
       "data": {
         "name": "zfs",
-        "remote": false
+        "remote": false,
+        "listed": true
       },
       "remote": {
         "name": "linstor",
-        "remote": true
+        "remote": true,
+        "listed": true
       }
     },
     "volumes": [],
+    "physical_networks": [
+      "uplink"
+    ],
+    "network_statuses": {
+      "uplink": "Created"
+    },
+    "physical_parents": {
+      "uplink": {
+        "node-1": "uplink",
+        "node-2": "uplink",
+        "node-3": "uplink"
+      }
+    },
     "certificates": [
       {
         "name": "node-1",
         "type": "server",
-        "fingerprint": "479f649e2ca14e5c44ed05eafdc90886dbea918d17e0c8c74360bcc2705ddbb6"
+        "fingerprint": "5d05783b0ea10f48c8beadde23e41d64876f7483c483834a9cc6d0f1e245d581"
       },
       {
         "name": "node-2",
         "type": "server",
-        "fingerprint": "045b22cd35af0399fb4c97db80ee1967529637f52872beca8d145304c1881b51"
+        "fingerprint": "d39511c034b909cefb929292a67bb881347af1bbb999c7ef654d07a9fc998676"
       },
       {
         "name": "node-3",
         "type": "server",
-        "fingerprint": "2abf0ac1c9f3138f994376fbdf49fb7a5735f059ee43638aab39bdda0f536e2b"
+        "fingerprint": "3e6d38476567ee8e10248c61189b7915ce0fb88392b64a622726491a5a0b4cd5"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "a241bad7e59c46ff9075f5b22d28ce0d8305cee1c996ef884eb4ada4ec176040"
+        "fingerprint": "1883cb48df71ed308b3df004cbe346f332a7b17b1b10ce0576097aa661f1541b"
       }
     ]
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "a241bad7e59c46ff9075f5b22d28ce0d8305cee1c996ef884eb4ada4ec176040",
+    "client_fingerprint": "1883cb48df71ed308b3df004cbe346f332a7b17b1b10ce0576097aa661f1541b",
     "nodes": {
       "node-1": {
         "route": "direct",
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 66,
-        "booted": "2026-12-30T10:25:06Z",
+        "uptime": 67,
+        "booted": "2027-01-01T15:30:11Z",
         "boot_spread": 2,
-        "boot_id": "0b947c4608bd4c3995f2c43ed028808a",
+        "boot_id": "549cba807a2a4555a7f69a06f2207f78",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -281,7 +302,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.2.1:33223/os"
+            "server_url": "http://10.171.3.1:37163/os"
           }
         },
         "applications": {
@@ -354,7 +375,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "a241bad7e59c46ff9075f5b22d28ce0d8305cee1c996ef884eb4ada4ec176040"
+            "1883cb48df71ed308b3df004cbe346f332a7b17b1b10ce0576097aa661f1541b"
           ]
         }
       },
@@ -363,10 +384,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 66,
-        "booted": "2026-12-30T10:25:06Z",
+        "uptime": 67,
+        "booted": "2027-01-01T15:30:11Z",
         "boot_spread": 2,
-        "boot_id": "baed803c7d684e95b3422a4471b24fda",
+        "boot_id": "9bf4f430a4e840908999d30bb746eb5d",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -379,7 +400,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.2.1:33223/os"
+            "server_url": "http://10.171.3.1:37163/os"
           }
         },
         "applications": {
@@ -452,7 +473,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "a241bad7e59c46ff9075f5b22d28ce0d8305cee1c996ef884eb4ada4ec176040"
+            "1883cb48df71ed308b3df004cbe346f332a7b17b1b10ce0576097aa661f1541b"
           ]
         }
       },
@@ -461,10 +482,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 66,
-        "booted": "2026-12-30T10:25:06Z",
+        "uptime": 67,
+        "booted": "2027-01-01T15:30:11Z",
         "boot_spread": 2,
-        "boot_id": "4c86f5e42e2940d68175c8aae2d68eae",
+        "boot_id": "e918f248302646ac9fb9a3c92b8b16b2",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -477,7 +498,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.2.1:33223/os"
+            "server_url": "http://10.171.3.1:37163/os"
           }
         },
         "applications": {
@@ -550,7 +571,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "a241bad7e59c46ff9075f5b22d28ce0d8305cee1c996ef884eb4ada4ec176040"
+            "1883cb48df71ed308b3df004cbe346f332a7b17b1b10ce0576097aa661f1541b"
           ]
         }
       }
@@ -602,7 +623,7 @@
       "storage_pool": "linstor"
     },
     "controller": {
-      "connection": "http://10.171.2.101:3370",
+      "connection": "http://10.171.3.101:3370",
       "version": "1.36.0",
       "project": "default",
       "instance": "linstor-controller",
@@ -615,7 +636,7 @@
         "enabled": true,
         "diskless": false,
         "addresses": [
-          "10.171.2.11"
+          "10.171.3.11"
         ]
       },
       "node-2": {
@@ -624,7 +645,7 @@
         "enabled": true,
         "diskless": false,
         "addresses": [
-          "10.171.2.12"
+          "10.171.3.12"
         ]
       },
       "node-3": {
@@ -633,36 +654,104 @@
         "enabled": true,
         "diskless": false,
         "addresses": [
-          "10.171.2.13"
+          "10.171.3.13"
         ]
       }
     },
     "satellites": {
       "node-1": {
-        "address": "10.171.2.11",
+        "address": "10.171.3.11",
         "connection": "ONLINE",
         "storage_pools": [
           "linstor"
-        ]
+        ],
+        "os_pools": {
+          "linstor": "linstor"
+        }
       },
       "node-2": {
-        "address": "10.171.2.12",
+        "address": "10.171.3.12",
         "connection": "ONLINE",
         "storage_pools": [
           "linstor"
-        ]
+        ],
+        "os_pools": {
+          "linstor": "linstor"
+        }
       },
       "node-3": {
-        "address": "10.171.2.13",
+        "address": "10.171.3.13",
         "connection": "ONLINE",
         "storage_pools": [
           "linstor"
-        ]
+        ],
+        "os_pools": {
+          "linstor": "linstor"
+        }
       }
     },
     "resources": [
       {
-        "name": "incus-volume-089196c52fbe4fc1a8fed9d99b2bef3f",
+        "name": "incus-volume-365f404054a04ad4b2bc041bfd117cb3",
+        "incus_type": "images",
+        "incus_name": "incus-volume-a449f4ccdf5d82f52f178f81556dfa045ed0d01ab05c07149136d4aa70f7ad88",
+        "snapshots": [],
+        "replicas": [
+          {
+            "node": "node-1",
+            "diskless": false,
+            "in_use": false,
+            "deleting": false,
+            "disks": [
+              "UpToDate"
+            ],
+            "connections": {
+              "node-2": "Connected",
+              "node-3": "Connected"
+            },
+            "replication": {
+              "node-2": "Established",
+              "node-3": "Established"
+            }
+          },
+          {
+            "node": "node-2",
+            "diskless": false,
+            "in_use": false,
+            "deleting": false,
+            "disks": [
+              "UpToDate"
+            ],
+            "connections": {
+              "node-1": "Connected",
+              "node-3": "Connected"
+            },
+            "replication": {
+              "node-1": "Established",
+              "node-3": "Established"
+            }
+          },
+          {
+            "node": "node-3",
+            "diskless": true,
+            "in_use": false,
+            "deleting": false,
+            "disks": [
+              "Diskless"
+            ],
+            "connections": {
+              "node-1": "Connected",
+              "node-2": "Connected"
+            },
+            "replication": {
+              "node-1": "Established",
+              "node-2": "Established"
+            }
+          }
+        ]
+      },
+      {
+        "name": "incus-volume-7d152b054be8452d9ad314f29a927693",
         "incus_type": "containers",
         "incus_name": "incus-volume-app",
         "snapshots": [],
@@ -719,84 +808,11 @@
             }
           }
         ]
-      },
-      {
-        "name": "incus-volume-531dd121d03e45ca824273f6a3f0f729",
-        "incus_type": "images",
-        "incus_name": "incus-volume-0c0294146efe2e9d368a56436b60ca359b3929b3b2a6c28e7c44e8222ea5f5df",
-        "snapshots": [],
-        "replicas": [
-          {
-            "node": "node-1",
-            "diskless": false,
-            "in_use": false,
-            "deleting": false,
-            "disks": [
-              "UpToDate"
-            ],
-            "connections": {
-              "node-2": "Connected",
-              "node-3": "Connected"
-            },
-            "replication": {
-              "node-2": "Established",
-              "node-3": "Established"
-            }
-          },
-          {
-            "node": "node-2",
-            "diskless": false,
-            "in_use": false,
-            "deleting": false,
-            "disks": [
-              "UpToDate"
-            ],
-            "connections": {
-              "node-1": "Connected",
-              "node-3": "Connected"
-            },
-            "replication": {
-              "node-1": "Established",
-              "node-3": "Established"
-            }
-          },
-          {
-            "node": "node-3",
-            "diskless": true,
-            "in_use": false,
-            "deleting": false,
-            "disks": [
-              "Diskless"
-            ],
-            "connections": {
-              "node-1": "Connected",
-              "node-2": "Connected"
-            },
-            "replication": {
-              "node-1": "Established",
-              "node-2": "Established"
-            }
-          }
-        ]
       }
     ],
     "volumes": [
       {
-        "resource": "incus-volume-089196c52fbe4fc1a8fed9d99b2bef3f",
-        "number": 0,
-        "size_kib": 10485760,
-        "exact": true,
-        "minor": 1001,
-        "devices": {
-          "node-1": 10485760,
-          "node-3": 10485760
-        },
-        "devices_unread": {
-          "node-2": "no container runs there"
-        }
-      },
-      {
-        "resource": "incus-volume-531dd121d03e45ca824273f6a3f0f729",
+        "resource": "incus-volume-365f404054a04ad4b2bc041bfd117cb3",
         "number": 0,
         "size_kib": 10485760,
         "exact": true,
@@ -808,11 +824,25 @@
         "devices_unread": {
           "node-2": "no container runs there"
         }
+      },
+      {
+        "resource": "incus-volume-7d152b054be8452d9ad314f29a927693",
+        "number": 0,
+        "size_kib": 10485760,
+        "exact": true,
+        "minor": 1001,
+        "devices": {
+          "node-1": 10485760,
+          "node-3": 10485760
+        },
+        "devices_unread": {
+          "node-2": "no container runs there"
+        }
       }
     ],
     "incus": [
       "containers/incus-volume-app",
-      "images/incus-volume-0c0294146efe2e9d368a56436b60ca359b3929b3b2a6c28e7c44e8222ea5f5df"
+      "images/incus-volume-a449f4ccdf5d82f52f178f81556dfa045ed0d01ab05c07149136d4aa70f7ad88"
     ],
     "resource_groups": {
       "remote": "remote"
@@ -821,6 +851,10 @@
       "remote": [
         "linstor"
       ]
+    },
+    "place_counts": {
+      "DfltRscGrp": 2,
+      "remote": 2
     }
   },
   "tofu": {}

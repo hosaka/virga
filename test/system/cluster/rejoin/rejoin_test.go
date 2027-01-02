@@ -3,25 +3,33 @@
 package rejoin
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	osapi "github.com/lxc/incus-os/incus-osd/api"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/internal/harnessenv"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/test/suite"
+	"hosaka.cc/virga/topology"
 )
+
+// uplink is the physical network of the reference topology, and its parent on every member.
+const uplink = "uplink"
 
 // removeTest is the kept environment, and what TestClusterRemoveAndRejoin's steps share, each working on what the ones before it left.
 type removeTest struct {
@@ -30,9 +38,11 @@ type removeTest struct {
 	c     *harness.Cluster
 	probe *probe.Probe // on node-2, which survives
 	own   *probe.Probe // on node-1, which is lost
+
+	unfinished *harness.Unfinished // node-1's join, which the old pool on its drive stopped
 }
 
-// TestClusterRemoveAndRejoin loses node-1, removes it, rebuilds it and joins it again, then keeps the cluster as a named layer.
+// TestClusterRemoveAndRejoin loses node-1 of a cluster with a physical network, removes it, rebuilds it and joins it again over the pool that a refused join left, then keeps the cluster as a named layer.
 func TestClusterRemoveAndRejoin(t *testing.T) {
 	suite.CopySource(t)
 	suite.KeptAt(t, cluster.Clustered)
@@ -42,12 +52,16 @@ func TestClusterRemoveAndRejoin(t *testing.T) {
 
 	suite.RunSteps(t, []suite.Step{
 		{Name: "probe", Run: l.startProbes},
+		{Name: "network", Run: l.network},
 		{Name: "kill", Run: l.kill},
 		{Name: "answers", Run: l.answers},
 		{Name: "fails", Run: l.fails},
 		{Name: "remove", Run: l.remove},
 		{Name: "reinstall", Run: l.reinstall},
+		{Name: "old pool", Run: l.oldPool},
+		{Name: "leftover", Run: l.leftover},
 		{Name: "rejoin", Run: l.rejoin},
+		{Name: "parent", Run: l.parent},
 		{Name: "marker", Run: l.marker},
 		{Name: "named", Run: l.named},
 	})
@@ -59,6 +73,11 @@ func (l *removeTest) startProbes(t *testing.T) {
 
 	l.probe.Check(t, probe.MarkerIntact)
 	l.own.Check(t, probe.MarkerIntact)
+}
+
+// network creates the physical network uplink on every member.
+func (l *removeTest) network(t *testing.T) {
+	suite.CreatePhysicalNetwork(t, suite.NodeClient(t, harnessenv.Of(l.c), "node-2"), uplink, uplink)
 }
 
 func (l *removeTest) kill(t *testing.T) {
@@ -159,17 +178,136 @@ func (l *removeTest) reinstall(t *testing.T) {
 	t.Logf("SETTLED: the reinstall of node-1 took %s", took.Round(time.Second))
 }
 
-func (l *removeTest) rejoin(t *testing.T) {
-	u := l.c.Fails(t, cluster.Join.With(cluster.JoinArgs{Node: "node-1"}))
+// oldPool finds the join stopped by the pool that node-1's drive has from before the reinstall.
+func (l *removeTest) oldPool(t *testing.T) {
+	l.unfinished = l.c.Fails(t, cluster.Join.With(cluster.JoinArgs{Node: "node-1"}))
 
 	for _, want := range []string{"--wipe node-1:data", ":import-pool"} {
-		if !strings.Contains(u.Err.Error(), want) {
-			t.Fatalf("the join over the old pool failed with %v, want an error that offers %q", u.Err, want)
+		if !strings.Contains(l.unfinished.Err.Error(), want) {
+			t.Fatalf("the join over the old pool failed with %v, want an error that offers %q", l.unfinished.Err, want)
+		}
+	}
+}
+
+// leftover has Incus refuse a join of node-1 that lacks the answer for the network uplink, which leaves the pool data in node-1's own Incus and no network.
+func (l *removeTest) leftover(t *testing.T) {
+	// Incus creates the pools before the networks, so it gets to the network only over storage that is ready.
+	l.prepareStorage(t)
+
+	err := l.request(t, api.ClusterMemberConfigKey{Entity: "storage-pool", Name: "data", Key: "source", Value: "data/incus"})
+	if err == nil || !strings.Contains(err.Error(), `option "parent": Required value`) {
+		t.Fatalf("the join without the parent of %s ended with %v, want an error that the parent is required", uplink, err)
+	}
+
+	t.Logf("SETTLED: Incus refuses a join without the parent with %q", err)
+
+	own := suite.NodeClient(t, harnessenv.Of(l.c), "node-1")
+
+	pool, _, err := own.GetStoragePool("data")
+	if err != nil || pool.Config["source"] != "data/incus" {
+		t.Fatalf("after the refused join node-1's own Incus has the pool data as %+v, %v, want it with the source data/incus", pool, err)
+	}
+
+	network, _, err := own.GetNetwork(uplink)
+	if err != nil || network.Managed {
+		t.Fatalf("after the refused join node-1's own Incus has the network %s as %+v, %v, want the node's device alone", uplink, network, err)
+	}
+}
+
+// prepareStorage wipes node-1's drive and makes the pool data and its volume there through the node's IncusOS, as a join with --wipe does.
+func (l *removeTest) prepareStorage(t *testing.T) {
+	t.Helper()
+
+	target := l.c.Target()
+	drive := topology.VirtualDriveID(topology.Drive{Name: "data"})
+
+	client, err := incusos.NewClient(target, incusos.Endpoint{Name: "node-1", Address: target.Addresses["node-1"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var storage osapi.SystemStorage
+
+	for _, step := range []func(ctx context.Context) error{
+		func(ctx context.Context) error {
+			return client.Within(5*time.Minute).Do(ctx, http.MethodPost, "/1.0/system/storage/:wipe-drive", osapi.SystemStorageWipe{ID: drive}, nil)
+		},
+		func(ctx context.Context) error { return client.Get(ctx, "/1.0/system/storage", &storage) },
+		func(ctx context.Context) error {
+			storage.Config.Pools = []osapi.SystemStoragePool{{Name: "data", Type: "zfs-raid0", Devices: []string{drive}}}
+
+			return client.Do(ctx, http.MethodPut, "/1.0/system/storage", storage, nil)
+		},
+		func(ctx context.Context) error {
+			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:create-volume", map[string]string{"pool": "data", "name": "incus", "use": "incus"}, nil)
+		},
+	} {
+		err := step(t.Context())
+		if err != nil {
+			t.Fatalf("preparing node-1's storage: %v", err)
+		}
+	}
+}
+
+// request joins node-1 through node-2 with config alone, past Virga and its answers, and is what Incus ends the join with.
+func (l *removeTest) request(t *testing.T, config ...api.ClusterMemberConfigKey) error {
+	t.Helper()
+
+	e, addresses := harnessenv.Of(l.c), l.c.Target().Addresses
+	srv := suite.NodeClient(t, e, "node-2")
+
+	server, _, err := srv.GetServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	o, err := srv.CreateClusterMember(api.ClusterMembersPost{ServerName: "node-1"})
+	if err != nil {
+		t.Fatalf("asking for a join token: %v", err)
+	}
+
+	given := o.Get()
+
+	token, err := given.ToClusterJoinToken()
+	if err != nil {
+		t.Fatalf("the join token: %v", err)
+	}
+
+	o, err = suite.NodeClient(t, e, "node-1").UpdateCluster(api.ClusterPut{
+		Cluster:            api.Cluster{ServerName: "node-1", Enabled: true, MemberConfig: config},
+		ClusterAddress:     addresses["node-2"],
+		ClusterCertificate: server.Environment.Certificate,
+		ServerAddress:      addresses["node-1"],
+		ClusterToken:       token.String(),
+	}, "")
+	if err != nil {
+		return err
+	}
+
+	return o.WaitContext(t.Context())
+}
+
+// rejoin goes on with the join, which deletes the pool that the refused one left and makes its volume again.
+func (l *removeTest) rejoin(t *testing.T) {
+	out := suite.Printed(t, func(tb testing.TB) {
+		l.unfinished.Resume(tb, cluster.Join.With(cluster.JoinArgs{Node: "node-1", Wipe: []string{"node-1:data"}}))
+	})
+
+	for _, want := range []string{"deleted the pool data in node-1's own Incus", "step create volume data/incus on node-1: done"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the join printed %q, want %q in it", out, want)
 		}
 	}
 
-	u.Resume(t, cluster.Join.With(cluster.JoinArgs{Node: "node-1", Wipe: []string{"node-1:data"}}))
 	l.c.Eventually(t, cluster.Healthy)
+}
+
+// parent finds the network uplink created on node-1 with the topology's parent.
+func (l *removeTest) parent(t *testing.T) {
+	network, _, err := suite.NodeClient(t, harnessenv.Of(l.c), "node-2").UseTarget("node-1").GetNetwork(uplink)
+	if err != nil || network.Status != api.NetworkStatusCreated || network.Config["parent"] != uplink {
+		t.Fatalf("the network %s on node-1 is %+v, %v, want it %s with the parent %s", uplink, network, err, api.NetworkStatusCreated, uplink)
+	}
 }
 
 func (l *removeTest) marker(t *testing.T) {

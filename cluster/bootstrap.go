@@ -96,6 +96,15 @@ creates the storage pools on it. Then the other nodes join in the order of the t
 as with virga cluster join. Each member has its name in the topology. The bootstrap ends
 when every member can reach every other member.
 
+A join that failed can leave storage pools in the node's own Incus, and they block the
+next join. Before a node joins, Virga deletes each pool there that has the name of a pool
+that the join creates, with everything under it.
+
+Virga deletes only a pool that has the driver zfs and a dataset as its source, such as
+data/incus. It stops and deletes none of them if one has another driver, takes up a whole
+zfs pool or has a source that Virga can't read. It also stops if something uses one, if
+one belongs to another module, such as linstor, or if its storage can be shared.
+
 Virga doesn't create a storage pool that has created_by: code in the topology. It prepares
 the storage of the pool on each node, and the code of your repository creates the Incus
 pool later.
@@ -174,7 +183,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 
 		if node != founder {
 			p.Section(node)
-			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, toCreate, nil)
+			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, toCreate, nil, nil)
 		}
 	}
 

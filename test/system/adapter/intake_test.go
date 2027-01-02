@@ -43,6 +43,8 @@ modules:
   cluster:
     pools:
       - {name: data, driver: zfs, drives: [disk], in_local: [node-2, node-3], local_quota: 2GiB}
+    networks:
+      - {name: uplink, parent: uplink}
 `
 
 // The secret that secretNode has in its provider's configuration before the import.
@@ -90,6 +92,7 @@ func TestAdapterInitFromACluster(t *testing.T) {
 
 	suite.RunSteps(t, []suite.Step{
 		{Name: "secret", Run: i.setSecret},
+		{Name: "network", Run: i.network},
 		{Name: "init", Run: i.initFromCluster},
 		{Name: "topology", Run: i.sameTopology},
 		{Name: "hardware", Run: i.sameHardware},
@@ -127,6 +130,11 @@ func (i *intakeTest) setSecret(t *testing.T) {
 	}
 }
 
+// network creates the physical network of intakeTopology on every member.
+func (i *intakeTest) network(t *testing.T) {
+	suite.CreatePhysicalNetwork(t, suite.NodeClient(t, i.e, "node-1"), "uplink", "uplink")
+}
+
 // initFromCluster creates virga/ from the cluster, and finds the secret named and nowhere written.
 func (i *intakeTest) initFromCluster(t *testing.T) {
 	before := suite.RunDirs(t)
@@ -158,8 +166,8 @@ func (i *intakeTest) initFromCluster(t *testing.T) {
 	want := []string{"every node: " + outsideHardware}
 
 	outside := under(stdout, "the topology has no place for this configuration of IncusOS")
-	if !slices.Equal(outside, want) || strings.Contains(stdout, "the topology has no place for the physical network") {
-		t.Errorf("virga init names %q outside hardware, want %q and no physical network", outside, want)
+	if !slices.Equal(outside, want) || strings.Contains(stdout, "physical network") {
+		t.Errorf("virga init names %q outside hardware and printed %q, want %q and no line on a physical network", outside, stdout, want)
 	}
 }
 
@@ -178,7 +186,7 @@ func requireNoSecret(t *testing.T, texts map[string]string) {
 	}
 }
 
-// sameTopology compares the nodes, the drives and the pools of the written topology with those that built the cluster.
+// sameTopology compares the nodes, the drives, the pools and the networks of the written topology with those that built the cluster.
 func (i *intakeTest) sameTopology(t *testing.T) {
 	built := *i.e.Topology
 	built.Nodes = slices.Clone(built.Nodes)
@@ -196,7 +204,7 @@ func (i *intakeTest) sameTopology(t *testing.T) {
 	requireSame(t, "the topology", withoutDriveNames(t, &built), withoutDriveNames(t, i.imported))
 }
 
-// withoutDriveNames are the nodes and the pools of top, without the hardware and with each drive's id for its name.
+// withoutDriveNames are the nodes, the pools and the networks of top, without the hardware and with each drive's id for its name.
 func withoutDriveNames(t *testing.T, top *topology.Topology) any {
 	t.Helper()
 
@@ -224,7 +232,7 @@ func withoutDriveNames(t *testing.T, top *topology.Topology) any {
 		}
 	}
 
-	return map[string]any{"nodes": nodes, "pools": settings.Pools}
+	return map[string]any{"nodes": nodes, "pools": settings.Pools, "networks": settings.Networks}
 }
 
 // sameHardware compares each node's hardware with the seeds that the engine wrote for the node.

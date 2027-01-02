@@ -51,7 +51,7 @@ func TestHooksRunInModuleOrder(t *testing.T) {
 	cluster.Bootstrap.With(cluster.BootstrapArgs{}).Plan(p, c)
 
 	entries := entryNames(p)
-	requireInOrder(t, "entries", entries, "create pool data", "a formed", "b formed", "clear node-2's certificate",
+	requireInOrder(t, "entries", entries, "create pool data", "a formed", "b formed", "clear what an earlier join left of node-2",
 		"a before node-2", "b before node-2", "create pool data on node-2")
 	requireInOrder(t, "entries", entries, "node-2 is online with its pools", "a after node-2", "b after node-2")
 
@@ -197,6 +197,19 @@ func (configurer) Name() string { return "configurer" }
 
 func (m configurer) MemberConfig(_ *model.Cluster, a cluster.JoinArgs) []api.ClusterMemberConfigKey {
 	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote/" + a.Node, Description: m.description}}
+}
+
+// answerer only answers for a joining member's source of the pool that has its name.
+type answerer struct {
+	incusos.Module
+
+	name string
+}
+
+func (a answerer) Name() string { return a.name }
+
+func (a answerer) MemberConfig(*model.Cluster, cluster.JoinArgs) []api.ClusterMemberConfigKey {
+	return []api.ClusterMemberConfigKey{sourceKey(a.name, a.name)}
 }
 
 // owner only names its drives, spare on every node but node-2, whose it can't tell.

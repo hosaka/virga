@@ -116,6 +116,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/topology"
 )
 
 // The types Incus gives a custom volume and an instance's own volumes.
@@ -129,9 +130,9 @@ const (
 // [hosaka.cc/virga.Setup], together with an [incusos.Module].
 //
 // Module implements [module.Module], [module.Observer], [module.Checker],
-// [module.Diagnoser], [module.StatusColumns], [module.Differ], [op.Owner],
-// [op.Power] and [incusos.Rebooter]. Virga calls its methods. A module of your
-// own doesn't call them.
+// [module.Diagnoser], [module.StatusColumns], [module.Differ],
+// [module.Seeder], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga calls
+// its methods. A module of your own doesn't call them.
 type Module struct{}
 
 var (
@@ -141,6 +142,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ module.Differ        = Module{}
+	_ module.Seeder        = Module{}
 	_ op.Owner             = Module{}
 	_ op.Power             = Module{}
 )
@@ -158,6 +160,19 @@ func (Module) Reads() []string {
 	return []string{"incusos"}
 }
 
+// Seeds returns the parents of the networks in the cluster section of t as the
+// interfaces of the node, the same for every node. It returns the zero
+// [module.Seeds] for a topology without networks, and for a section that
+// [SettingsOf] refuses.
+func (Module) Seeds(t *topology.Topology, _ string) module.Seeds {
+	s, err := SettingsOf(t)
+	if err != nil {
+		return module.Seeds{}
+	}
+
+	return module.Seeds{Interfaces: s.Parents()}
+}
+
 // Differences returns a line for each volume of a pool that has another quota
 // than LocalQuota of the pool, on the nodes that InLocal lists. That is also a
 // quota where the section has none, and no quota where it has one. IncusOS sets
@@ -172,12 +187,13 @@ func (Module) Differences(c *model.Cluster) []module.Line {
 //
 // Observe asks every node of c at the node's own address, all at the same time:
 // whether something accepts a connection there, and whether the Incus there
-// says that it is clustered. If c has a cluster, Observe also reads through the
-// cluster. It reads the storage pools with their status on each member and the
-// managed networks, and then the instances of every project, the certificates
-// that the cluster trusts and the volumes of each pool. The read of one node,
-// the read of the pools and networks, and the read of the other lists have
-// [module.RequestTimeout] each.
+// says that it is clustered. If it isn't, Observe also asks it for its storage
+// pools. If c has a cluster, Observe also reads through the cluster. It reads
+// the storage pools with their status on each member and the managed networks
+// with the parent of each physical one on each member, and then the instances
+// of every project, the certificates that the cluster trusts and the volumes of
+// each pool. The read of one node, the read of the pools and networks, and the
+// read of the other lists have [module.RequestTimeout] each.
 //
 // kept is the document that the module kept about the cluster, which becomes
 // the Kept of the part.
@@ -192,7 +208,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	}
 
 	s := emptyLists()
-	s.Nodes, s.Kept = map[string]Node{}, list
+	s.Nodes, s.OwnPools, s.Kept = map[string]Node{}, map[string][]OwnPool{}, list
 
 	var (
 		mu sync.Mutex
@@ -201,12 +217,15 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	for name, node := range c.Nodes {
 		wg.Go(func() {
-			n := observeNode(ctx, t.To(c, name), node.Address)
+			n, pools := observeNode(ctx, t.To(c, name), node.Address)
 
 			mu.Lock()
 			defer mu.Unlock()
 
 			s.Nodes[name] = n
+			if pools != nil {
+				s.OwnPools[name] = pools
+			}
 		})
 	}
 
@@ -225,7 +244,8 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			s.Pools, s.PoolStatuses, s.Drivers, s.PoolsUnread = p.Pools, p.PoolStatuses, p.Drivers, p.PoolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
-			s.PhysicalNetworks, s.NetworksUnread = nets.physical, nets.unread
+			s.PhysicalNetworks, s.NetworkStatuses, s.NetworksUnread = nets.physical, nets.statuses, nets.unread
+			s.PhysicalParents, s.ParentsUnread = nets.parents, nets.parentsUnread
 		})
 	}
 
@@ -464,26 +484,49 @@ func poolsUnread(c *model.Cluster, member string) []string {
 	return lines
 }
 
-// observeNode probes the node's address, then asks its own GET /1.0, within RequestTimeout.
-func observeNode(ctx context.Context, t *module.Target, address string) Node {
+// observeNode probes the node's address, then asks its own GET /1.0 and, when it isn't clustered, its pools, within RequestTimeout. The pools are nil when they weren't read.
+func observeNode(ctx context.Context, t *module.Target, address string) (Node, []OwnPool) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
 	n := probeNode(ctx, address)
 	if !n.Answers {
-		return n
+		return n, nil
 	}
 
 	srv, err := t.Incus(ctx, "https://"+address)
 	if err != nil {
 		n.Unread = module.WhyUnread(ctx, "the read", err)
 
-		return n
+		return n, nil
 	}
 
 	n.Clustered = srv.IsClustered()
+	if n.Clustered {
+		return n, nil
+	}
 
-	return n
+	// The step that needs the pools reads them itself, and says then why it can't.
+	pools, _ := readOwnPools(srv)
+
+	return n, pools
+}
+
+// readOwnPools lists the pools of srv, a node's own Incus that isn't clustered, by name.
+func readOwnPools(srv incus.InstanceServer) ([]OwnPool, error) {
+	listed, err := srv.GetStoragePools()
+	if err != nil {
+		return nil, err
+	}
+
+	pools := make([]OwnPool, 0, len(listed))
+	for _, pool := range listed {
+		pools = append(pools, OwnPool{Name: pool.Name, Driver: pool.Driver, Source: pool.Config["source"], UsedBy: pool.UsedBy})
+	}
+
+	slices.SortFunc(pools, func(a, b OwnPool) int { return strings.Compare(a.Name, b.Name) })
+
+	return pools, nil
 }
 
 // probeNode reads whether something accepts a connection at address, within DialTimeout, and asks nothing over it.
@@ -500,7 +543,7 @@ func probeNode(ctx context.Context, address string) Node {
 	return Node{Answers: true}
 }
 
-// observePoolsAndNetworks reads each pool's status for the cluster and on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and PoolsUnread says why.
+// observePoolsAndNetworks reads each pool's status for the cluster and on each member, its driver, the managed networks and the parents of the physical ones within RequestTimeout. When the pools can't be listed all are empty, and PoolsUnread says why.
 func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (State, networks) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -514,19 +557,28 @@ func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Clu
 	}
 
 	nets := readNetworks(ctx, srv)
-	s.Pools = readPools(ctx, srv, slices.Sorted(maps.Keys(s.Drivers)), slices.Sorted(maps.Keys(c.Members)))
+	members := slices.Sorted(maps.Keys(c.Members))
+
+	// A member that doesn't answer can hold up the parents until the deadline, which the pools share.
+	var wg sync.WaitGroup
+
+	wg.Go(func() { nets.parents, nets.parentsUnread = readParents(ctx, srv, nets.physical, members) })
+
+	s.Pools = readPools(ctx, srv, slices.Sorted(maps.Keys(s.Drivers)), members)
+
+	wg.Wait()
 
 	return s, nets
 }
 
-// readNetworks lists the managed networks of the project default.
+// readNetworks lists the managed networks of the project default, without the parents, which Incus leaves out of the list.
 func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 	all, err := srv.GetNetworks()
 	if err != nil {
 		return networks{unread: module.WhyUnread(ctx, "the networks' read", err)}
 	}
 
-	var n networks
+	n := networks{statuses: map[string]string{}}
 
 	for _, network := range all {
 		if !network.Managed {
@@ -537,12 +589,53 @@ func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 
 		if network.Type == "physical" {
 			n.physical = append(n.physical, network.Name)
+			n.statuses[network.Name] = network.Status
 		}
 	}
 
 	slices.Sort(n.physical)
 
 	return n
+}
+
+// readParents asks each member for the parent of each of networks in parallel, and gives why for each that it couldn't read.
+func readParents(ctx context.Context, srv incus.InstanceServer, networks, members []string) (parents, unread map[string]map[string]string) {
+	parents, unread = map[string]map[string]string{}, map[string]map[string]string{}
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+
+	for _, name := range networks {
+		for _, member := range members {
+			wg.Go(func() {
+				network, _, err := srv.UseTarget(member).GetNetwork(name)
+
+				mu.Lock()
+				defer mu.Unlock()
+
+				if err != nil {
+					setOn(unread, name, member, module.WhyUnread(ctx, "the parent's read", err))
+				} else {
+					setOn(parents, name, member, network.Config["parent"])
+				}
+			})
+		}
+	}
+
+	wg.Wait()
+
+	return parents, unread
+}
+
+// setOn gives byNetwork the value of network on member.
+func setOn(byNetwork map[string]map[string]string, network, member, value string) {
+	if byNetwork[network] == nil {
+		byNetwork[network] = map[string]string{}
+	}
+
+	byNetwork[network][member] = value
 }
 
 // listPools is each pool's driver and its status for the cluster through the cluster's API, with the connection it read them on.
@@ -678,20 +771,28 @@ func instanceNetworks(devices map[string]map[string]string) []string {
 	return slices.Compact(names)
 }
 
-// driversOf is each pool's driver, remote for linstor and when the server's supported drivers say so.
+// driversOf is each pool's driver, by what a server's supported drivers say of it.
 func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo) map[string]Driver {
-	remote := map[string]bool{}
-	for _, d := range supported {
-		remote[d.Name] = d.Remote
-	}
-
 	drivers := map[string]Driver{}
 	for _, p := range pools {
-		// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
-		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || remote[p.Driver]}
+		drivers[p.Name] = driverOf(p.Driver, supported)
 	}
 
 	return drivers
+}
+
+// driverOf is the driver named name, remote for linstor and when supported, a server's supported drivers, say so, and whether those have it.
+func driverOf(name string, supported []api.ServerStorageDriverInfo) Driver {
+	// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
+	driver := Driver{Name: name, Remote: name == "linstor"}
+
+	for _, d := range supported {
+		if d.Name == name {
+			driver.Listed, driver.Remote = true, driver.Remote || d.Remote
+		}
+	}
+
+	return driver
 }
 
 // instanceRef is an instance by project and name, which its own volumes share.

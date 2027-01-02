@@ -34,7 +34,7 @@ const release = "202612151427"
 // dataID is the id IncusOS reports for a virtual node's drive data.
 var dataID = incusos.DriveID(true, topology.Drive{Name: "data"})
 
-// nodes is the model of the reference topology with n virtual nodes, each installed with its drive data free and not clustered.
+// nodes is the model of the reference topology with n virtual nodes, each installed with its drive data free, not clustered and without an Incus pool.
 func nodes(n int) *model.Cluster {
 	t := topology.Reference()
 
@@ -50,12 +50,13 @@ func nodes(n int) *model.Cluster {
 	c.Topology = t
 
 	system := &incusos.State{Virtual: true, Nodes: map[string]incusos.Node{}}
-	s := &cluster.State{Nodes: map[string]cluster.Node{}, Instances: []cluster.Instance{}, Pools: map[string]map[string]cluster.Pool{}, Certificates: []cluster.Certificate{}}
+	s := &cluster.State{Nodes: map[string]cluster.Node{}, OwnPools: map[string][]cluster.OwnPool{}, Instances: []cluster.Instance{}, Pools: map[string]map[string]cluster.Pool{}, Certificates: []cluster.Certificate{}}
 
 	for _, node := range t.Nodes {
 		c.Nodes[node.Name] = model.Node{Address: node.Name + ":8443"}
 		system.Nodes[node.Name] = incusos.Node{Route: incusos.RouteDirect, Release: release, Ready: true, Drives: []incusos.Drive{{ID: dataID}}}
 		s.Nodes[node.Name] = cluster.Node{Answers: true}
+		s.OwnPools[node.Name] = []cluster.OwnPool{}
 	}
 
 	c.SetPart("incusos", system)
@@ -95,6 +96,8 @@ func formed(c *model.Cluster, members ...string) *model.Cluster {
 	for _, name := range members {
 		c.Members[name] = model.Member{Address: c.Nodes[name].Address, Status: cluster.Online, Message: "Fully operational"}
 		s.Nodes[name] = cluster.Node{Answers: true, Clustered: true}
+		delete(s.OwnPools, name)
+
 		s.Pools["data"][name] = createdFrom("data/incus")
 
 		changeNode(c, name, func(n *incusos.Node) {
@@ -154,7 +157,7 @@ func bootstrapPlan(c *model.Cluster, a cluster.BootstrapArgs) *plan.Plan {
 // joining are the entries of node's join.
 func joining(node string) []string {
 	return []string{
-		"clear " + node + "'s certificate",
+		"clear what an earlier join left of " + node,
 		"create pool data on " + node,
 		"create volume data/incus on " + node,
 		"join " + node,
@@ -389,7 +392,7 @@ func TestBootstrapPlanOfPoolsThatDiffer(t *testing.T) {
 
 	inLocal := func(node string) []string {
 		return []string{
-			"clear " + node + "'s certificate",
+			"clear what an earlier join left of " + node,
 			"create volume local/data on " + node,
 			"create volume local/bulk on " + node,
 			"join " + node,
@@ -573,6 +576,24 @@ func TestBootstrapPassesItsGatesHalfway(t *testing.T) {
 		err := e.Step.Done(c)
 		if err != nil {
 			t.Fatalf("the step %s with every node formed: %v, want it done", e.Step.Name, err)
+		}
+	}
+}
+
+func TestBootstrapJoinsAnswerForNoNetwork(t *testing.T) {
+	planOf := func(c *model.Cluster) *plan.Plan { return bootstrapPlan(c, cluster.BootstrapArgs{}) }
+
+	for _, node := range []string{"node-2", "node-3"} {
+		c := toJoin(toJoin(withNetworks(t, node), "node-2"), "node-3")
+
+		gates := namesOf(planOf(c).Gates())
+		if slices.Contains(gates, networksOfJoin) {
+			t.Errorf("the gates of a bootstrap are %q, want no %s", gates, networksOfJoin)
+		}
+
+		got := sentMemberConfig(t, c, node, planOf)
+		if slices.ContainsFunc(got, func(k api.ClusterMemberConfigKey) bool { return k.Entity == "network" }) {
+			t.Errorf("%s joins in a bootstrap with the member config\n%+v\nwant no key of a network", node, got)
 		}
 	}
 }

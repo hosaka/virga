@@ -1,7 +1,7 @@
 {
   "core": {
     "topology": {
-      "name": "sys-7617e7c1",
+      "name": "sys-fcc161cc",
       "release": "",
       "domain": "virga.test",
       "timezone": "UTC",
@@ -25,6 +25,12 @@
       },
       "modules": {
         "cluster": {
+          "networks": [
+            {
+              "name": "uplink",
+              "parent": "uplink"
+            }
+          ],
           "pools": [
             {
               "driver": "zfs",
@@ -60,7 +66,7 @@
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "7062edccf607bd2544f4600c90e45bb44893d8c697220f1672bb9394764d1c5a",
+    "client_fingerprint": "67e77efe0ab1bf5af069b5a83ea3970ff27ec665a9ddb0d12d1dd6c020a6dac1",
     "nodes": {
       "node-1": {
         "unread": "GET /1.0/system/update: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",

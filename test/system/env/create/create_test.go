@@ -477,7 +477,7 @@ func TestEnvLayers(t *testing.T) {
 	other := *top
 	other.Timezone = "Europe/Berlin"
 
-	err = e.Restored(ref, map[string]json.RawMessage{"x": json.RawMessage(`{"x":1}`)}, "1", &other)
+	err = e.Restored(ref, map[string]json.RawMessage{"x": json.RawMessage(`{"x":1}`)}, "1", "lan", &other)
 	if err != nil {
 		t.Fatalf("Restored: %v", err)
 	}
@@ -493,8 +493,8 @@ func TestEnvLayers(t *testing.T) {
 	}
 
 	at, err = opened.Layer()
-	if err != nil || at != ref || opened.Release != "1" || opened.Topology.Timezone != other.Timezone {
-		t.Fatalf("Open after Restored reads the layer %+v, %v, the release %q and the time zone %q, want %+v, 1 and %s", at, err, opened.Release, opened.Topology.Timezone, ref, other.Timezone)
+	if err != nil || at != ref || opened.Release != "1" || opened.Interface != "lan" || opened.Topology.Timezone != other.Timezone {
+		t.Fatalf("Open after Restored reads the layer %+v, %v, the release %q, the interface %q and the time zone %q, want %+v, 1, lan and %s", at, err, opened.Release, opened.Interface, opened.Topology.Timezone, ref, other.Timezone)
 	}
 
 	err = e.SetRelease("2")

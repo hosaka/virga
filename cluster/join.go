@@ -75,6 +75,15 @@ type MemberConfigurer interface {
 	// such as the source of a pool that it created, or nil when there are
 	// none.
 	//
+	// Virga also adds the parent of each physical network that the section
+	// lists, if the network is Created for the cluster. [Join] refuses the
+	// node when MemberConfig returns the parent of such a network too, so a
+	// network that your module answers for can't be in the section.
+	//
+	// If the node's own Incus already has a storage pool whose source
+	// MemberConfig returns, the join stops. Virga doesn't delete such a pool,
+	// because only your module knows what that deletes outside the node.
+	//
 	// The cluster can also have a pool that is not in that section and
 	// whose source no module returns. For such a pool, [Join] adds the
 	// source that the members have. It refuses the join when they have no
@@ -152,8 +161,9 @@ func takesPartInJoin(m module.Module) bool {
 //
 // Its plan has these parts, in this order:
 //
-//   - A step deletes each server certificate that an earlier join left in the
-//     cluster under the name of the node.
+//   - A step deletes what an earlier join left: each server certificate in the
+//     cluster under the name of the node, and the storage pools in the node's own
+//     Incus that are in the way of the join, as said below.
 //   - Virga calls [Joiner.BeforeJoin] of each module.
 //   - The node gets its storage and joins, with the keys below.
 //   - Virga waits until the node is a member with the status Online and has the
@@ -169,6 +179,39 @@ func takesPartInJoin(m module.Module) bool {
 //   - The keys that [MemberConfigurer.MemberConfig] of each module returns.
 //   - For each other storage pool that the cluster has, the source that the
 //     members with the status Online have in common.
+//   - For each physical network that the cluster section of the topology lists,
+//     the parent that the section gives it, if the network is Created in the
+//     NetworkStatuses of the [State].
+//
+// A storage pool in the node's own Incus is in the way of the join when it has
+// the name of a pool whose source Virga itself gives. Those are the pools of the
+// first and the third kind of keys above. The step deletes each such pool with
+// everything under it. The step leaves every other pool alone. It asks a member
+// for the pools of the cluster when it runs, and leaves a pool alone that the
+// member lists as Pending or doesn't list. If the node is a member already, the
+// step deletes nothing.
+//
+// In each of these cases the join stops and the step deletes no pool:
+//
+//   - Something uses one of the pools that are in the way.
+//   - One of them has a remote driver, such as ceph. Its deletion can delete
+//     what the cluster has outside the node.
+//   - One of them has a driver that a member doesn't list, so Virga can't tell
+//     whether it is remote. The step asks the member when it runs.
+//   - One of them has the driver zfs, and its source is a whole zfs pool and no
+//     dataset. Its deletion destroys the zfs pool, which can be a pool of
+//     IncusOS, and nothing makes that again.
+//   - One of them has no source that the step can read.
+//   - One of them has another driver than zfs, such as lvm. Virga can't tell
+//     what its deletion takes with it.
+//   - The node has a pool whose source a module returns.
+//
+// Join refuses the node when the cluster has a physical network whose parent
+// neither the section nor a module gives, and when a member with the status
+// Online has another parent than the section. It passes over a network that
+// isn't Created, and the node doesn't get that network. If the node had the
+// network before the join, with another parent than the section gives, Incus
+// keeps that parent. The join then fails at its end.
 //
 // If a storage pool is Pending in the PoolStatuses of the [State], the cluster
 // doesn't have the pool yet. Virga itself then adds no source for the pool, and
@@ -189,13 +232,25 @@ The node joins under its name in the topology. If the cluster still has the lost
 of that name, remove it first with virga cluster remove. If an earlier join left a
 server certificate under the name, Virga deletes it.
 
+A join that failed can also leave storage pools in the node's own Incus, and they block
+the next join. Virga deletes each pool there that has the name of a pool that the join
+creates, with everything under it.
+
+Virga deletes only a pool that has the driver zfs and a dataset as its source, such as
+data/incus. It stops and deletes none of them if one has another driver, takes up a whole
+zfs pool or has a source that Virga can't read. It also stops if something uses one, if
+one belongs to another module, such as linstor, or if its storage can be shared.
+
 The node gets its storage, then it joins. For each storage pool that the cluster has, the
 join gives the node a source, which says where the pool is on that node. If Incus lists a
 pool as Pending, the cluster doesn't have it yet. Virga then adds no source for the pool,
 and the join doesn't wait for it.
 
 The join ends when every member can reach every other member. It doesn't wait for a member
-that was down already when Virga made the plan.`,
+that was down already when Virga made the plan.
+
+If the join fails because a physical network was created after Virga made the plan,
+abandon the operation and run the join again, since a resume can't recover it.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
@@ -213,11 +268,15 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Gate("release of "+a.Node, releaseOf(a.Node))
 	p.Gate("sources of the pools", onlineSources)
 
+	// The join sends what the model of the plan has, which on a resume is the recorded one, so the next two gates judge that and no newer model.
 	outside, err := outsidePools(p, c, s.settings, a)
 	if len(outside) > 0 || err != nil {
-		// The join sends what the model of the plan has, which on a resume is the recorded one, so the gate judges that and no newer model.
 		p.Gate("sources of the pools outside the topology", func(*model.Cluster) error { return err })
 	}
+
+	ofModules, _ := modulesConfig(p, c, a)
+	networksErr := networksGate(s.settings, ofModules)(c)
+	p.Gate("networks of the cluster", func(*model.Cluster) error { return networksErr })
 
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
@@ -229,8 +288,15 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 		}
 	}
 
+	for _, network := range From(c).PhysicalNetworks {
+		status := networkStatus(From(c), network)
+		if status != api.NetworkStatusCreated {
+			p.Note(pendingNetwork(network, status, a.Node))
+		}
+	}
+
 	pools := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return !clusterHas(c, pool.Name) })
-	joinEntries(p, c, s, a, onlineMembers(c), pools, outside)
+	joinEntries(p, c, s, a, onlineMembers(c), pools, outside, networkAnswers(c, s.settings))
 
 	off := offBeside(c, a.Node)
 	for _, member := range off {
@@ -241,22 +307,23 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 	p.Post(a.Node+" is an online member", MemberIs(a.Node, Online))
 	p.Post("every pool is created on "+a.Node, poolsJoinedOn(a.Node))
+	p.Post("the networks of the section have their parent on "+a.Node, parentsOn(a.Node, s.settings))
 }
 
-// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, and the keys outside for the others.
-func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, pools []PoolSettings, outside []api.ClusterMemberConfigKey) {
+// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, the keys outside for the others, and the keys networks.
+func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, pools []PoolSettings, outside, networks []api.ClusterMemberConfigKey) {
 	if c.Nodes[a.Node].OwnCertificate != "" {
 		p.Note(presents(a.Node, c.Nodes[a.Node]))
 	}
 
-	p.Step(clearStep(a.Node, members))
+	addClearStep(p, c, a, members, pools, outside)
 
 	for _, h := range plan.Hooks[Joiner](p) {
 		h.BeforeJoin(p, c, a)
 	}
 
 	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
-	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, pools, outside)))
+	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, pools, outside, networks)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
 		Check:    every(MemberIs(a.Node, Online), poolsJoinedOn(a.Node)),
@@ -343,80 +410,9 @@ func presents(node string, n model.Node) string {
 	return fmt.Sprintf("%s at %s presents the certificate %s, which nothing has verified", node, n.Address, fingerprint)
 }
 
-// clearStep deletes the server certificates named node that an earlier join left in the trust store, unless node is a member.
-func clearStep(node string, members []string) plan.Step {
-	return plan.Step{
-		Name: fmt.Sprintf("clear %s's certificate", node),
-		Say:  fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>", node),
-		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a.Target, members)
-			if err != nil {
-				return err
-			}
-
-			listed, err := srv.GetClusterMembers()
-			if err != nil {
-				return answered(nil, err)
-			}
-
-			if slices.ContainsFunc(listed, func(m api.ClusterMember) bool { return m.ServerName == node }) {
-				return nil
-			}
-
-			certificates, err := srv.GetCertificates()
-			if err != nil {
-				return answered(nil, err)
-			}
-
-			for _, cert := range certificates {
-				if cert.Type != api.CertificateTypeServer || cert.Name != node {
-					continue
-				}
-
-				err = srv.DeleteCertificate(cert.Fingerprint)
-				if err != nil {
-					return answered(nil, err)
-				}
-
-				a.Say(fmt.Sprintf("deleted the server certificate %s named %s", cert.Fingerprint, node))
-			}
-
-			return nil
-		},
-		Done: noLeftover(node),
-	}
-}
-
-// noLeftover holds when node is a member or the trust store has no server certificate named node.
-func noLeftover(node string) model.Check {
-	return func(c *model.Cluster) error {
-		_, member := c.Members[node]
-		s := From(c)
-		err := formed(c)
-
-		switch {
-		case member:
-			return nil
-		case err != nil:
-			return err
-		case s.Unread != "":
-			return fmt.Errorf("the cluster's trust store wasn't read: %s", s.Unread)
-		}
-
-		var leftover []string
-
-		for _, cert := range s.Certificates {
-			if cert.Type == api.CertificateTypeServer && cert.Name == node {
-				leftover = append(leftover, cert.Fingerprint)
-			}
-		}
-
-		if len(leftover) > 0 {
-			return fmt.Errorf("the trust store has the server certificate %s named %s", strings.Join(leftover, ", "), node)
-		}
-
-		return nil
-	}
+// joinName is the name of the step that joins node.
+func joinName(node string) string {
+	return "join " + node
 }
 
 // joinStep asks the cluster for a join token for node and joins node with it and its own config. The token lives in Do alone.
@@ -424,7 +420,7 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 	address := c.Nodes[node].Address
 
 	return plan.Step{
-		Name: "join " + node,
+		Name: joinName(node),
 		Say:  fmt.Sprintf("ask the cluster for a join token for %s with POST /1.0/cluster/members, then join the node at %s with it, as member %s, with PUT /1.0/cluster", node, address, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			srv, at, err := reach(ctx, a.Target, members)
@@ -472,26 +468,40 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 	}
 }
 
-// memberConfig is the joining member's own source for each of pools, as s gives it, then what the modules of p answer for it, then the keys outside.
-func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, pools []PoolSettings, outside []api.ClusterMemberConfigKey) []api.ClusterMemberConfigKey {
+// memberConfig is the joining member's own source for each of pools, as s gives it, then what the modules of p answer for it, then the keys outside, then the keys networks.
+func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, pools []PoolSettings, outside, networks []api.ClusterMemberConfigKey) []api.ClusterMemberConfigKey {
 	config := make([]api.ClusterMemberConfigKey, len(pools))
 	for i, pool := range pools {
 		source, _ := s.Source(pool.Name, a.Node)
 		config[i] = sourceKey(pool.Name, source)
 	}
 
-	return append(append(config, modulesConfig(p, c, a)...), outside...)
+	ofModules, _ := modulesConfig(p, c, a)
+
+	return slices.Concat(config, ofModules, outside, networks)
 }
 
-// modulesConfig is what the modules of p answer for a.Node's own config, in their order.
-func modulesConfig(p *plan.Plan, c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey {
+// modulesConfig is what the modules of p answer for a.Node's own config, in their order, and by pool the name of the module that gives its source.
+func modulesConfig(p *plan.Plan, c *model.Cluster, a JoinArgs) ([]api.ClusterMemberConfigKey, map[string]string) {
 	var config []api.ClusterMemberConfigKey
 
-	for _, h := range plan.Hooks[MemberConfigurer](p) {
-		config = append(config, h.MemberConfig(c, a)...)
+	byModule := map[string]string{}
+
+	for _, h := range plan.Hooks[interface {
+		module.Module
+		MemberConfigurer
+	}](p) {
+		keys := h.MemberConfig(c, a)
+		config = append(config, keys...)
+
+		for _, k := range keys {
+			if k.Entity == "storage-pool" && k.Key == "source" {
+				byModule[k.Name] = h.Name()
+			}
+		}
 	}
 
-	return config
+	return config, byModule
 }
 
 // sourceKey is the key that gives a joining member source for the pool named pool.
@@ -513,15 +523,13 @@ func outsidePools(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) ([]api
 		errs []error
 	)
 
-	modules := modulesConfig(p, c, a)
+	_, byModule := modulesConfig(p, c, a)
 
 	for _, pool := range slices.Sorted(maps.Keys(state.Pools)) {
 		_, listed := s.Source(pool, a.Node)
-		byModule := slices.ContainsFunc(modules, func(k api.ClusterMemberConfigKey) bool {
-			return k.Entity == "storage-pool" && k.Name == pool && k.Key == "source"
-		})
+		_, ofModule := byModule[pool]
 
-		if listed || byModule || !clusterHas(c, pool) {
+		if listed || ofModule || !clusterHas(c, pool) {
 			continue
 		}
 
@@ -602,12 +610,17 @@ func unusedBySection(s Settings, pool, source, node string) error {
 	return nil
 }
 
-// clusterHas says whether c's cluster has the Incus pool named pool, as Incus judges it at a join: its status for the cluster isn't Pending. A pool without that status, as an earlier Virga recorded it, counts as one that the cluster has.
+// clusterHas says whether c's cluster has the Incus pool named pool. A pool without a status for the cluster, as an earlier Virga recorded it, counts as one that the cluster has.
 func clusterHas(c *model.Cluster, pool string) bool {
 	s := From(c)
 	_, ok := s.Pools[pool]
 
-	return ok && s.PoolStatuses[pool] != api.StoragePoolStatusPending
+	return ok && hasPool(s.PoolStatuses[pool])
+}
+
+// hasPool says whether a cluster has a pool that it lists with status, as Incus judges it at a join.
+func hasPool(status string) bool {
+	return status != api.StoragePoolStatusPending
 }
 
 // poolsJoinedOn is PoolsCreatedOn(member) over the pools that the cluster has in the model it judges.
@@ -650,11 +663,16 @@ func joinable(node string) model.Check {
 		case member && !clustered:
 			return fmt.Errorf("member %s is still in the cluster and node %s isn't part of it. Remove the old member first, virga cluster remove %s", node, node, node)
 		case clustered && !member:
-			return fmt.Errorf("%s already belongs to another cluster", node)
+			return inAnotherCluster(node)
 		}
 
 		return nil
 	}
+}
+
+// inAnotherCluster says that node's own Incus is clustered while the cluster has no member node.
+func inAnotherCluster(node string) error {
+	return fmt.Errorf("%s already belongs to another cluster", node)
 }
 
 // answering holds when node's IncusOS was read and is ready, and its Incus answers.

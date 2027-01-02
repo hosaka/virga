@@ -271,12 +271,12 @@ func TestJoinWithBoth(t *testing.T) {
 
 	inEitherOrder(t, c, join("node-3"), func(t *testing.T, p *plan.Plan, first, second string) {
 		requireNames(t, "gates", gateNames(p), slices.Concat(
-			[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", "drive node-3:data"},
+			[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", "networks of the cluster", "drive node-3:data"},
 			ofModules(gates, first, second),
 		))
 		requireRefusals(t, p, c, map[string]string{})
 		requireNames(t, "entries", entryNames(p), slices.Concat(
-			[]string{"clear node-3's certificate"},
+			[]string{"clear what an earlier join left of node-3"},
 			ofModules(before, first, second),
 			[]string{
 				"create pool data on node-3", "create volume data/incus on node-3",

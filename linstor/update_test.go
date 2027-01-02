@@ -285,7 +285,7 @@ var untold = map[string]struct {
 			delete(linstor.From(c).Satellites, "node-2")
 			delete(c.Topology.Modules, "linstor")
 		},
-		"whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2 10.171.2.12",
+		"whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2 10.171.3.12",
 		"",
 	},
 	"node-2's staged satellite unread": {
@@ -371,7 +371,7 @@ func TestAnUpdateGivesReasonsThatNoOneGateHas(t *testing.T) {
 	delete(c.Topology.Modules, "linstor")
 
 	p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
-	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed, without the section"].want)+runAgain)
+	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.3.12", "10.171.3.13").Replace(untold["node-2 not listed, without the section"].want)+runAgain)
 	requireContains(t, checkOf(t, p.Gates(), syncName)(c), "node-2 is OFFLINE")
 }
 

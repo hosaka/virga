@@ -164,7 +164,10 @@ func TestSection(t *testing.T) {
 		Drives       []string
 	}
 
-	var full struct{ Pools []pool }
+	var full struct {
+		Pools    []pool
+		Networks []struct{ Name, Parent string }
+	}
 
 	found, err := topology.Reference().Section("cluster", &full)
 	if err != nil || !found || !reflect.DeepEqual(full.Pools, []pool{{"data", "zfs", []string{"data"}}}) {

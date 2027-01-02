@@ -22,6 +22,9 @@ virtual:
         data: 4GiB
 modules:
     cluster:
+        networks:
+            - name: uplink
+              parent: uplink
         pools:
             - driver: zfs
               drives:

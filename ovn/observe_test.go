@@ -29,15 +29,15 @@ const (
 	connectionKey = "network.ovn.northbound_connection"
 
 	// connection is the key's value with the three centrals of testdata.
-	connection = "tcp:10.171.2.101:6641,tcp:10.171.2.102:6641,tcp:10.171.2.103:6641"
+	connection = "tcp:10.171.3.101:6641,tcp:10.171.3.102:6641,tcp:10.171.3.103:6641"
 
 	// database is the southbound database the members' services have.
-	database = "tcp:10.171.2.101:6642,tcp:10.171.2.102:6642,tcp:10.171.2.103:6642"
+	database = "tcp:10.171.3.101:6642,tcp:10.171.3.102:6642,tcp:10.171.3.103:6642"
 
 	// elsewhere is an address of no central.
-	elsewhere = "10.171.2.50"
+	elsewhere = "10.171.3.50"
 
-	encaps = `{"data":[["ce4353ca-646e-4367-971c-5bd0de2cfcdc","10.171.2.11"],["ff8a627f-008e-49e9-ae59-5eb16851d32c","10.171.2.12"],["3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289","10.171.2.13"]],"headings":["chassis_name","ip"]}`
+	encaps = `{"data":[["ce4353ca-646e-4367-971c-5bd0de2cfcdc","10.171.3.11"],["ff8a627f-008e-49e9-ae59-5eb16851d32c","10.171.3.12"],["3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289","10.171.3.13"]],"headings":["chassis_name","ip"]}`
 
 	// The commands of a central.
 	northboundStatus = "ovs-appctl --timeout=5 -t /run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound"
@@ -48,13 +48,13 @@ const (
 
 // The rafts as testdata has them, from the central at .101.
 var (
-	northbound = ovn.Raft{Status: "cluster member", Leader: "self", Servers: []string{"tcp:10.171.2.101:6643", "tcp:10.171.2.102:6643", "tcp:10.171.2.103:6643"}}
-	southbound = ovn.Raft{Status: "cluster member", Leader: "e305", Servers: []string{"tcp:10.171.2.101:6644", "tcp:10.171.2.102:6644", "tcp:10.171.2.103:6644"}}
+	northbound = ovn.Raft{Status: "cluster member", Leader: "self", Servers: []string{"tcp:10.171.3.101:6643", "tcp:10.171.3.102:6643", "tcp:10.171.3.103:6643"}}
+	southbound = ovn.Raft{Status: "cluster member", Leader: "e305", Servers: []string{"tcp:10.171.3.101:6644", "tcp:10.171.3.102:6644", "tcp:10.171.3.103:6644"}}
 
 	chassis = []ovn.Chassis{
-		{Name: "ce4353ca-646e-4367-971c-5bd0de2cfcdc", Hostname: "node-1.virga.test", Addresses: []string{"10.171.2.11"}},
-		{Name: "ff8a627f-008e-49e9-ae59-5eb16851d32c", Hostname: "node-2.virga.test", Addresses: []string{"10.171.2.12"}},
-		{Name: "3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289", Hostname: "node-3.virga.test", Addresses: []string{"10.171.2.13"}},
+		{Name: "ce4353ca-646e-4367-971c-5bd0de2cfcdc", Hostname: "node-1.virga.test", Addresses: []string{"10.171.3.11"}},
+		{Name: "ff8a627f-008e-49e9-ae59-5eb16851d32c", Hostname: "node-2.virga.test", Addresses: []string{"10.171.3.12"}},
+		{Name: "3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289", Hostname: "node-3.virga.test", Addresses: []string{"10.171.3.13"}},
 	}
 )
 
@@ -170,9 +170,9 @@ func with(node *fake.Node, c *model.Cluster, instances ...api.InstanceFull) *mod
 // theCentrals are the instances of the three centrals, one on each member.
 func theCentrals() []api.InstanceFull {
 	return []api.InstanceFull{
-		running("default", "ovn-1", "node-1", "10.171.2.101"),
-		running("default", "ovn-2", "node-2", "10.171.2.102"),
-		running("infra", "ovn-3", "node-3", "10.171.2.103"),
+		running("default", "ovn-1", "node-1", "10.171.3.101"),
+		running("default", "ovn-2", "node-2", "10.171.3.102"),
+		running("infra", "ovn-3", "node-3", "10.171.3.103"),
 	}
 }
 
@@ -259,7 +259,7 @@ func nodesRead() map[string]ovn.Node {
 
 func TestObserve(t *testing.T) {
 	nodes := threeNodes(t)
-	nodes[1].Handle("/os/1.0/services/ovn", osapi.ServiceOVN{Config: osapi.ServiceOVNConfig{Database: database, TunnelAddress: "10.171.2.12", TunnelProtocol: "geneve"}})
+	nodes[1].Handle("/os/1.0/services/ovn", osapi.ServiceOVN{Config: osapi.ServiceOVNConfig{Database: database, TunnelAddress: "10.171.3.12", TunnelProtocol: "geneve"}})
 	ran := serveCentrals(t, nodes[0], nil)
 
 	serveNetworks(nodes[0], incus{
@@ -277,14 +277,14 @@ func TestObserve(t *testing.T) {
 	got := observe(t, newTarget(t), c)
 
 	read := nodesRead()
-	read["node-2"] = ovn.Node{Hostname: "node-2.virga.test", Service: ovn.Service{Database: database, TunnelAddress: "10.171.2.12", TunnelProtocol: "geneve"}}
+	read["node-2"] = ovn.Node{Hostname: "node-2.virga.test", Service: ovn.Service{Database: database, TunnelAddress: "10.171.3.12", TunnelProtocol: "geneve"}}
 
 	want := &ovn.State{
 		Connection: connection,
 		Centrals: []ovn.Central{
-			{Address: "10.171.2.101", Project: "default", Instance: "ovn-1", Member: "node-1", Northbound: northbound, Southbound: southbound},
-			{Address: "10.171.2.102", Project: "default", Instance: "ovn-2", Member: "node-2", Northbound: northbound, Southbound: southbound},
-			{Address: "10.171.2.103", Project: "infra", Instance: "ovn-3", Member: "node-3", Northbound: northbound, Southbound: southbound},
+			{Address: "10.171.3.101", Project: "default", Instance: "ovn-1", Member: "node-1", Northbound: northbound, Southbound: southbound},
+			{Address: "10.171.3.102", Project: "default", Instance: "ovn-2", Member: "node-2", Northbound: northbound, Southbound: southbound},
+			{Address: "10.171.3.103", Project: "infra", Instance: "ovn-3", Member: "node-3", Northbound: northbound, Southbound: southbound},
 		},
 		Chassis: chassis,
 		Nodes:   read,
@@ -366,10 +366,10 @@ func TestObserveAKeyThatDoesNotParse(t *testing.T) {
 	nodes := threeNodes(t)
 	serveNetworks(nodes[0], incus{networks: []api.Network{network("default", "apps", "ovn", api.ConfigMap{"network": "none"})}})
 
-	c := with(nodes[0], formed(nodes, "tcp:10.171.2.101:6641,10.171.2.102"), theCentrals()...)
+	c := with(nodes[0], formed(nodes, "tcp:10.171.3.101:6641,10.171.3.102"), theCentrals()...)
 	got := observe(t, newTarget(t), c)
 
-	if !strings.Contains(got.Unread, connectionKey) || !strings.Contains(got.Unread, `"10.171.2.102"`) || got.ChassisUnread != got.Unread {
+	if !strings.Contains(got.Unread, connectionKey) || !strings.Contains(got.Unread, `"10.171.3.102"`) || got.ChassisUnread != got.Unread {
 		t.Errorf("unread is %q, the chassis' %q, want both to quote the entry", got.Unread, got.ChassisUnread)
 	}
 
@@ -395,7 +395,7 @@ func requireNotRunning(t *testing.T, central ovn.Central, unread string) {
 }
 
 func TestObserveACentralThatIsDown(t *testing.T) {
-	const down = "no running instance has the address 10.171.2.103"
+	const down = "no running instance has the address 10.171.3.103"
 
 	nodes := threeNodes(t)
 	ran := serveCentrals(t, nodes[0], nil)
@@ -434,10 +434,10 @@ func TestObserveACentralThatIsDown(t *testing.T) {
 	}
 
 	// Another key may name other centrals.
-	reordered := "tcp:10.171.2.103:6641,tcp:10.171.2.102:6641,tcp:10.171.2.101:6641"
+	reordered := "tcp:10.171.3.103:6641,tcp:10.171.3.102:6641,tcp:10.171.3.101:6641"
 
 	got = observe(t, target, with(nodes[0], formed(nodes, reordered), three[0], three[1], stopped(three[2])))
-	if got.Centrals[0].Address != "10.171.2.103" || got.Centrals[0].Instance != "" || got.Centrals[2].Instance != "ovn-1" {
+	if got.Centrals[0].Address != "10.171.3.103" || got.Centrals[0].Instance != "" || got.Centrals[2].Instance != "ovn-1" {
 		t.Errorf("with another key the centrals are %+v, want them looked for again", got.Centrals)
 	}
 
@@ -450,8 +450,8 @@ func TestObserveACentralThatIsDown(t *testing.T) {
 
 func TestObserveCentralsOutside(t *testing.T) {
 	const (
-		nowhere = "no running instance has the address 10.171.2.101"
-		all     = "10.171.2.101 or 10.171.2.102 or 10.171.2.103"
+		nowhere = "no running instance has the address 10.171.3.101"
+		all     = "10.171.3.101 or 10.171.3.102 or 10.171.3.103"
 		one     = "default/vm runs and shows no address, so it may have " + all + ". Stop it, or have Incus see its address, as with the incus-agent in a virtual machine"
 		several = "default/vm and team/starting run and show no address, so one of them may have " + all + ". Stop them, or have Incus see their addresses, as with the incus-agent in a virtual machine"
 	)
@@ -502,7 +502,7 @@ func TestObserveStoppedCentralsBesideASilentInstance(t *testing.T) {
 	observe(t, target, target.Earlier)
 
 	got := observe(t, target, with(nodes[0], formed(nodes, connection), stopped(three[0]), stopped(three[1]), stopped(three[2]), running("default", "vm", "node-1", "")))
-	requireNotRunning(t, got.Centrals[0], "no running instance has the address 10.171.2.101")
+	requireNotRunning(t, got.Centrals[0], "no running instance has the address 10.171.3.101")
 
 	if got.Centrals[0].Instance != "ovn-1" || got.Outside {
 		t.Errorf("the part is %+v, want each central in its instance", got)
@@ -531,10 +531,10 @@ func TestObserveCentralsThatArentKnown(t *testing.T) {
 
 	serveCentrals(t, nodes[0], nil)
 
-	twin := running("a", "twin", "node-1", "10.171.2.103")
+	twin := running("a", "twin", "node-1", "10.171.3.103")
 
 	got = observe(t, newTarget(t), with(nodes[0], formed(nodes, connection), append(three, twin)...))
-	requireNotRunning(t, got.Centrals[2], "several instances have the address 10.171.2.103: a/twin and infra/ovn-3")
+	requireNotRunning(t, got.Centrals[2], "several instances have the address 10.171.3.103: a/twin and infra/ovn-3")
 }
 
 func TestObserveRaftsThatArentRead(t *testing.T) {

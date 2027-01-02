@@ -41,7 +41,7 @@ A layer's key is a hash of the key of the layer below, the layer's data and the 
 | Layer | Its data | What builds it |
 |---|---|---|
 | `empty` | the topology without its `release` and `modules`, and the host settings | `hosaka.cc/virga/env` |
-| `installed` | the release, and the applications the loaded modules add to each node's seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md) | `hosaka.cc/virga/install` |
+| `installed` | the release, and what the loaded modules add to each node's seeds, its applications and the name of its interface, [Installing IncusOS](2026-12-29-installing-incusos-design.md) | `hosaka.cc/virga/install` |
 | a declared layer | the arguments of each intent, the file of each command that carries out an operation of the build, and the topology's section of each module that builds it. Where one of them works on the staged copy, [Working with your HCL](2026-12-29-seam-design.md), an input `file <path>` for each staged file too. | the module that owns each intent and every loaded module that takes part in one, itself or through another module's hook, [The module interface](2026-12-29-module-interface-design.md), and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, [cluster](2026-12-29-module-cluster-design.md). Where one of them works on the staged copy, the package of each environment file's writer too. |
 
 The code is what the layer actually depends on, package by package:
@@ -90,7 +90,7 @@ A named layer's key is a hash of its name, the key of the layer it was taken on 
 
 ## The manifest
 
-Each layer has a manifest on the project, `user.virga.manifest.<layer>.<key>`: every input with its own hash, the code one local package or released module at a time, and the release the layer was built on. In `examples/cluster-basic` `clustered`'s is about 9 KB and `platform`'s about 14. When a key doesn't match, the engine compares manifests and says what changed, "package hosaka.cc/virga/cluster changed" or "the topology changed", not just that something did.
+Each layer has a manifest on the project, `user.virga.manifest.<layer>.<key>`: every input with its own hash, the code one local package or released module at a time, the release the layer was built on and the name of the nodes' network interface. In `examples/cluster-basic` `clustered`'s is about 9 KB and `platform`'s about 14. When a key doesn't match, the engine compares manifests and says what changed, "package hosaka.cc/virga/cluster changed" or "the topology changed", not just that something did.
 
 The manifest also holds what the modules kept when the snapshot was taken, [The model and checks](2026-12-29-model-and-checks-design.md). The list of apps `poweroff` stopped is there, which `poweron` needs to start them again, and so is tofu's state, which the next apply starts from.
 
@@ -99,7 +99,7 @@ The manifest also holds what the modules kept when the snapshot was taken, [The 
 `virga env create`, `virga env rebuild` and `harness.Start` bring an environment to a layer the same way. The layer's snapshot is restored when its key matches. Otherwise the highest layer below whose key matches is restored, and every layer from there up is built.
 
 - **`empty` is the environment as `virga env create` makes it.** When its key doesn't match, or `virga env rebuild empty` asks for it, the environment is deleted with every snapshot it has, the named layers among them, and created again under its name, with a new id, on the same pool and with the same Secure Boot setting. A line says so, with what changed. `harness.Start` refuses that while the environment holds work done by hand, [Environments](2026-12-29-environments-design.md).
-- **Every restore puts back** what the modules kept and the release the layer was built on, both from its manifest. A restore by key puts back the setup's topology too, so a build above it reads the module sections its key was made of. Until every machine is back, `user.virga.layer` names no layer, and the restored layer's keys are written in one update.
+- **Every restore puts back** what the modules kept, the release the layer was built on and the name of the nodes' network interface, all from its manifest. A manifest without that name means `uplink`. A restore by key puts back the setup's topology too, so a build above it reads the module sections its key was made of. Until every machine is back, `user.virga.layer` names no layer, and the restored layer's keys are written in one update.
 - **A layer is there** when every machine and every volume attached to it has its snapshot and the project its manifest. A snapshot that failed halfway leaves a layer that isn't there.
 
 ## Reusing a stale layer

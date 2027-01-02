@@ -38,6 +38,8 @@ var otherPrimaries = []string{"incus-lts-7.0", "migration-manager", "operations-
 //   - t has no node of that name.
 //   - The hardware has no Install. An image without that seed runs IncusOS from
 //     the USB stick and installs nothing.
+//   - The hardware has a Network, and no interface, bond or VLAN in it has one
+//     of the Interfaces of more.
 //   - An application is incus-lts-7.0, migration-manager or operations-center.
 //     IncusOS takes one primary application, and that is Incus.
 //   - IncusOS doesn't accept the Update of the hardware.
@@ -53,6 +55,11 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
 	hardware := t.Nodes[i].Hardware
 	if hardware.Install == nil {
 		return nil, fmt.Errorf("node %s has no hardware.install in the topology. An image without it runs IncusOS from the stick and installs nothing", node)
+	}
+
+	missing := missingInterface(hardware.Network, more.Interfaces)
+	if missing != "" {
+		return nil, fmt.Errorf("%s: hardware.network has no interface, bond or VLAN named %s, which a module's section of the topology names, such as the parent of a network in the cluster section", node, missing)
 	}
 
 	names := realApplications(hardware.Applications, more.Applications)
@@ -93,6 +100,34 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
 	}
 
 	return marshal(seeds)
+}
+
+// missingInterface is the first of names that no interface, bond or VLAN of s has, "" when s has them all or is nil.
+func missingInterface(s *osseed.Network, names []string) string {
+	if s == nil {
+		return ""
+	}
+
+	var have []string
+
+	for _, i := range s.Interfaces {
+		have = append(have, i.Name)
+	}
+
+	for _, b := range s.Bonds {
+		have = append(have, b.Name)
+	}
+
+	for _, v := range s.VLANs {
+		have = append(have, v.Name)
+	}
+
+	i := slices.IndexFunc(names, func(name string) bool { return !slices.Contains(have, name) })
+	if i < 0 {
+		return ""
+	}
+
+	return names[i]
 }
 
 // realApplications are incus, the applications of the hardware's seed and then more, each once.

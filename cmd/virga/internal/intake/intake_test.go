@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -296,14 +297,14 @@ func TestBuildRefusesADriveNameOfBothSections(t *testing.T) {
 // The checks of the built topology are the ones that a bootstrap's gate runs, and their words are the refusal.
 func TestBuildRefusesWhatVirgaRefuses(t *testing.T) {
 	const (
-		oneAddress = "topology: node-1 and node-2 have the same address 10.171.2.11:8443"
+		oneAddress = "topology: node-1 and node-2 have the same address 10.171.3.11:8443"
 		noVolume   = ` has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`
 		section    = "topology lab: the section of module "
 		onOnePool  = section + "linstor: pool bulk of module cluster and LINSTOR's storage would both be the IncusOS pool bulk on a member"
 	)
 
 	atOneAddress := func(c *model.Cluster) {
-		changeMember(c, "node-2", func(m *model.Member) { m.Address = "10.171.2.11:8443" })
+		changeMember(c, "node-2", func(m *model.Member) { m.Address = "10.171.3.11:8443" })
 	}
 
 	notVolumes := func(c *model.Cluster) {
@@ -405,7 +406,7 @@ func TestBuildNamesTheModules(t *testing.T) {
 	cluster.From(twoPools).Drivers["other"] = cluster.Driver{Name: "linstor", Remote: true}
 
 	both := withLINSTOR(t)
-	ovn.From(both).Connection = "tcp:10.171.2.101:6641"
+	ovn.From(both).Connection = "tcp:10.171.3.101:6641"
 
 	satellite := []string{"incus-linstor"}
 
@@ -471,7 +472,7 @@ func TestBuildReports(t *testing.T) {
 	c := withLINSTOR(t)
 
 	s := cluster.From(c)
-	s.PhysicalNetworks = []string{"dmz", "uplink"}
+	s.PhysicalNetworks, s.PhysicalParents = []string{"dmz", "uplink"}, nil
 	s.Drivers["scratch"] = cluster.Driver{Name: "dir"}
 	s.Pools["scratch"] = map[string]cluster.Pool{"node-1": {Source: "/a"}, "node-2": {Source: "/b"}, "node-3": {Source: "/b"}}
 	s.Drivers["cache"] = cluster.Driver{Name: "zfs"}
@@ -525,7 +526,11 @@ func TestBuildReports(t *testing.T) {
 			"the volume cache in local on node-3 has a quota of 3GiB",
 		},
 		Release: r.Report.Release,
-		Outside: map[string][]string{"": {"dmz", "uplink"}, "node-2": {"logging.syslog.address"}},
+		LeftOutNetworks: []cluster.LeftOutNetwork{
+			{Name: "dmz", Status: "Created", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
+			{Name: "uplink", Status: "Created", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
+		},
+		Outside: map[string][]string{"node-2": {"logging.syslog.address"}},
 	}
 
 	if !reflect.DeepEqual(r.Report, want) {
@@ -533,8 +538,96 @@ func TestBuildReports(t *testing.T) {
 	}
 
 	plainReport := build(t, recorded(t, "clustered.json")).Report
-	if len(plainReport.LeftOut)+len(plainReport.LeftOutPools)+len(plainReport.Outside)+len(plainReport.LINSTOR)+len(plainReport.Quotas) > 0 {
+	if len(plainReport.LeftOut)+len(plainReport.LeftOutPools)+len(plainReport.LeftOutNetworks)+len(plainReport.Outside)+len(plainReport.LINSTOR)+len(plainReport.Quotas) > 0 {
 		t.Errorf("the report on a plain cluster is %+v, want nothing left out and no note", plainReport)
+	}
+}
+
+// withUplink is clustered.json with the physical network uplink and its parent on node-1, node-2 and node-3.
+func withUplink(t *testing.T, parents ...string) *model.Cluster {
+	t.Helper()
+
+	c := recorded(t, "clustered.json")
+	s := cluster.From(c)
+	s.PhysicalNetworks = []string{"uplink"}
+	s.PhysicalParents = map[string]map[string]string{"uplink": {}}
+
+	for i, parent := range parents {
+		s.PhysicalParents["uplink"][fmt.Sprintf("node-%d", i+1)] = parent
+	}
+
+	return c
+}
+
+func TestBuildWritesTheNetworks(t *testing.T) {
+	withoutPools := withUplink(t, "br0", "br0", "br0")
+	cluster.From(withoutPools).Pools = nil
+
+	for what, c := range map[string]*model.Cluster{"with a pool": withUplink(t, "br0", "br0", "br0"), "without a pool": withoutPools} {
+		r := build(t, c)
+
+		s, err := cluster.SettingsOf(r.Topology)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+
+		want := []cluster.NetworkSettings{{Name: "uplink", Parent: "br0"}}
+		if !reflect.DeepEqual(s.Networks, want) || len(r.Report.LeftOutNetworks) != 0 {
+			t.Errorf("%s: the networks are %+v and those left out %+v, want %+v", what, s.Networks, r.Report.LeftOutNetworks, want)
+		}
+	}
+}
+
+func TestBuildNamesALeftOutNetwork(t *testing.T) {
+	const (
+		start = "the topology has no place for the physical network uplink, whose parent is "
+		end   = ". Virga refuses a join to the cluster, and a virtual copy lacks the network\n"
+	)
+
+	unread := withUplink(t, "br0", "br0")
+	cluster.From(unread).ParentsUnread = map[string]map[string]string{"uplink": {"node-3": "timed out"}}
+
+	for want, c := range map[string]*model.Cluster{
+		"br0 on node-1 and node-2 and bond0 on node-3":               withUplink(t, "br0", "br0", "bond0"),
+		"br0 on node-1 and node-2 and not read on node-3: timed out": unread,
+		"br0 on node-1 and node-2 and not read on node-3":            withUplink(t, "br0", "br0"),
+	} {
+		r := build(t, c)
+
+		s, err := cluster.SettingsOf(r.Topology)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := printed(t, r.Report, intake.Code{Tracked: true})
+		if len(s.Networks) != 0 || !strings.Contains(got, start+want+end) {
+			t.Errorf("the networks are %+v and the output is\n%s\nwant no network and the line %q", s.Networks, got, start+want+end)
+		}
+	}
+}
+
+func TestBuildNamesANetworkThatIsNotCreated(t *testing.T) {
+	const (
+		start = "the topology has no place for the physical network uplink, which is Pending for the cluster. "
+		end   = ". A virtual copy lacks the network\n"
+	)
+
+	unread := withUplink(t, "br0", "")
+	cluster.From(unread).ParentsUnread = map[string]map[string]string{"uplink": {"node-3": "timed out"}}
+
+	for want, c := range map[string]*model.Cluster{
+		"Its parent is br0 on node-1 and isn't set on node-2 and node-3":                     withUplink(t, "br0", "", ""),
+		"Its parent is br0 on node-1, isn't set on node-2 and not read on node-3: timed out": unread,
+		"No member has a parent for it":                                                      withUplink(t, "", "", ""),
+		"Its parent is br0 on node-2 and node-3 and isn't set on node-1":                     withUplink(t, "", "br0", "br0"),
+		"Its parent isn't set on node-1 and node-2 and not read on node-3":                   withUplink(t, "", ""),
+	} {
+		cluster.From(c).NetworkStatuses = map[string]string{"uplink": "Pending"}
+
+		got := printed(t, build(t, c).Report, intake.Code{Tracked: true})
+		if !strings.Contains(got, start+want+end) {
+			t.Errorf("the output is\n%s\nwant the line %q", got, start+want+end)
+		}
 	}
 }
 

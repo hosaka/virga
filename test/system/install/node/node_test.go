@@ -6,15 +6,39 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/release"
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/test/suite"
+	"hosaka.cc/virga/topology"
 )
+
+// lan is the physical network of lanTopology, and the parent that it has on the node.
+const lan = "lan"
+
+// lanTopology is one node whose interface isn't named as Virga names one by itself, without the topology's name.
+const lanTopology = `
+domain: virga.test
+nodes:
+  - {name: node-1}
+modules:
+  cluster:
+    networks:
+      - {name: lan, parent: lan}
+`
 
 // testLog writes the install's progress lines to the test's log.
 type testLog struct{ t *testing.T }
@@ -153,5 +177,75 @@ func TestInstallPinHoldsThePreviousStable(t *testing.T) {
 		if v == newer {
 			t.Fatalf("application %s is at %s, the release under test", app, newer)
 		}
+	}
+}
+
+// TestInstallNamesTheInterface installs a node whose topology has a physical network with another parent than uplink, and creates that network on it.
+func TestInstallNamesTheInterface(t *testing.T) {
+	n := suite.Name(t)
+
+	top, err := topology.Parse([]byte("name: " + n + lanTopology))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, err := env.Create(suite.Host(t), env.Spec{Topology: top, Release: suite.Release(t), Settings: suite.Settings(t)})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	err = install.Nodes(t.Context(), e, install.Options{Store: suite.Store(), Log: testLog{t}, Modules: suite.Modules()})
+	if err != nil {
+		t.Fatalf("Nodes: %v", err)
+	}
+
+	srv := suite.NodeClient(t, e, "node-1")
+	requireInterface(t, e, srv)
+
+	// IncusOS says interface of a device that Incus sees as the bridge it is.
+	device, _, err := srv.GetNetwork(lan)
+	if err != nil || device.Type != "bridge" || device.Managed {
+		t.Fatalf("node-1's own Incus has the device %s as %+v, %v, want a bridge that it doesn't manage", lan, device, err)
+	}
+
+	err = srv.CreateNetwork(api.NetworksPost{Name: lan, Type: "physical", NetworkPut: api.NetworkPut{Config: map[string]string{"parent": lan}}})
+	if err != nil {
+		t.Fatalf("creating the physical network %s with the parent %s: %v", lan, lan, err)
+	}
+
+	err = srv.DeleteNetwork(lan)
+	if err != nil {
+		t.Fatalf("deleting the network %s: %v", lan, err)
+	}
+}
+
+// requireInterface finds node-1's interface named lan in its IncusOS, and none named as Virga names one by itself there or in srv, the node's own Incus.
+func requireInterface(t *testing.T, e *env.Env, srv incus.InstanceServer) {
+	t.Helper()
+
+	target := engine.ForEnv(e)
+
+	client, err := incusos.NewClient(target, incusos.Endpoint{Name: "node-1", Address: target.Addresses["node-1"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var network osapi.SystemNetwork
+
+	err = client.Get(t.Context(), "/1.0/system/network", &network)
+	if err != nil {
+		t.Fatalf("the network of node-1's IncusOS: %v", err)
+	}
+
+	_, named := network.State.Interfaces[lan]
+	_, byDefault := network.State.Interfaces[seed.DefaultInterface]
+
+	if !named || byDefault {
+		t.Fatalf("node-1's IncusOS has the interfaces %v, want %s among them and no %s", slices.Sorted(maps.Keys(network.State.Interfaces)), lan, seed.DefaultInterface)
+	}
+
+	device, _, err := srv.GetNetwork(seed.DefaultInterface)
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		t.Fatalf("node-1's own Incus has the device %s as %+v, %v, want none", seed.DefaultInterface, device, err)
 	}
 }

@@ -57,6 +57,7 @@ func joining(change func(c *model.Cluster, s *ovn.State)) *model.Cluster {
 	c.Nodes["node-4"] = model.Node{Address: "10.0.0.14:8443"}
 	system.Nodes["node-4"] = incusos.Node{Release: runs, Ready: true, Drives: []incusos.Drive{{ID: data}}}
 	cluster.From(c).Nodes["node-4"] = cluster.Node{Answers: true}
+	cluster.From(c).OwnPools = map[string][]cluster.OwnPool{"node-4": {}}
 
 	s := ovn.From(c)
 	s.Nodes["node-4"] = ovn.Node{Hostname: "node-4.virga.test"}
@@ -112,12 +113,12 @@ func TestJoinPlan(t *testing.T) {
 	p := planOf(t, c, join("node-4"), nil)
 
 	requireNames(t, "gates", gateNames(p), []string{
-		"topology", "the cluster is formed", "node node-4 can join", "release of node-4", "sources of the pools", "drive node-4:data",
+		"topology", "the cluster is formed", "node node-4 can join", "release of node-4", "sources of the pools", "networks of the cluster", "drive node-4:data",
 		leaderGate, giverGate, oldGate,
 	})
 	requireRefusals(t, p, c, map[string]string{})
 	requireNames(t, "entries", entryNames(p), []string{
-		"clear node-4's certificate",
+		"clear what an earlier join left of node-4",
 		enable4,
 		"create pool data on node-4",
 		"create volume data/incus on node-4",
@@ -301,7 +302,7 @@ func TestAResumedJoin(t *testing.T) {
 		live              func(c *model.Cluster, s *ovn.State)
 		chassis, networks string
 	}{
-		"before the step":           {[]string{"clear node-4's certificate"}, asIs, "node-4's OVN service is off", "node-4 isn't a member"},
+		"before the step":           {[]string{"clear what an earlier join left of node-4"}, asIs, "node-4's OVN service is off", "node-4 isn't a member"},
 		"after it":                  {[]string{enable4}, enabled, "", "node-4 isn't a member"},
 		"joined and no chassis yet": {[]string{enable4, "join node-4"}, after(joined, func(_ *model.Cluster, s *ovn.State) { s.Chassis = s.Chassis[:3] }), "node-4 has no chassis of its host name, node-4.virga.test", ""},
 		"networks not started": {[]string{enable4, "join node-4"}, after(joined, func(_ *model.Cluster, s *ovn.State) {
@@ -332,10 +333,10 @@ func newLab(t *testing.T) *lab {
 
 	l := &lab{nodes: append(fake.NewCluster(t, 3), fake.NewNode(t))}
 	for i, c := range []config{
-		{"enabled": true, "ic_chassis": true, "database": database, "tunnel_address": "10.171.2.11", "tunnel_protocol": "geneve", "tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca", "added_later": "node-1's"},
-		{"enabled": true, "database": "tcp:10.171.2.50:6642", "tunnel_address": "10.171.2.12", "tunnel_protocol": "vxlan"},
-		{"enabled": true, "database": "tcp:10.171.2.51:6642", "tunnel_address": "", "tunnel_protocol": ""},
-		switchedOff.changed(config{"tunnel_address": "10.171.2.14"}),
+		{"enabled": true, "ic_chassis": true, "database": database, "tunnel_address": "10.171.3.11", "tunnel_protocol": "geneve", "tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca", "added_later": "node-1's"},
+		{"enabled": true, "database": "tcp:10.171.3.50:6642", "tunnel_address": "10.171.3.12", "tunnel_protocol": "vxlan"},
+		{"enabled": true, "database": "tcp:10.171.3.51:6642", "tunnel_address": "", "tunnel_protocol": ""},
+		switchedOff.changed(config{"tunnel_address": "10.171.3.14"}),
 	} {
 		l.services = append(l.services, serve(l.nodes[i], c))
 	}
@@ -346,9 +347,9 @@ func newLab(t *testing.T) *lab {
 }
 
 func TestAJoiningNodeTakesTheMembersSettings(t *testing.T) {
-	const second = "tcp:10.171.2.50:6642"
+	const second = "tcp:10.171.3.50:6642"
 
-	own := switchedOff.changed(config{"enabled": true, "tunnel_address": "10.171.2.14"})
+	own := switchedOff.changed(config{"enabled": true, "tunnel_address": "10.171.3.14"})
 	ofNode1 := own.changed(config{"database": database, "tunnel_protocol": "geneve", "tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca"})
 	ofNode2 := own.changed(config{"database": second, "tunnel_protocol": "vxlan", "tls_client_certificate": "", "tls_client_key": "", "tls_ca_certificate": ""})
 	saysNode1 := []string{"switching it on with node-1's settings and the southbound database " + database}
@@ -398,7 +399,7 @@ func TestAJoinSendsTheSettingsEachTime(t *testing.T) {
 	_, err := do(t, planOf(t, l.c, join("node-4"), nil), enable4, l.c)
 	requireText(t, err, refusal("node-4", editNode4))
 
-	sent := switchedOff.changed(config{"enabled": true, "tunnel_address": "10.171.2.14", "database": database, "tunnel_protocol": "geneve", "tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca"})
+	sent := switchedOff.changed(config{"enabled": true, "tunnel_address": "10.171.3.14", "database": database, "tunnel_protocol": "geneve", "tls_client_certificate": "certificate", "tls_client_key": clientKey, "tls_ca_certificate": "ca"})
 	puts := []config{sent}
 	l.services[3].requirePuts(t, puts...)
 	l.services[3].failing(0)

@@ -30,6 +30,9 @@ var volumeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]*$`)
 // errNoName refuses a pool without a name.
 var errNoName = errors.New("a pool has no name")
 
+// errNoNetworkName refuses a network without a name.
+var errNoNetworkName = errors.New("a network of the cluster section has no name")
+
 // layouts are the IncusOS pool types a pool's layout can name.
 var layouts = []string{singleDrive, "zfs-raid1", "zfs-raid10", "zfs-raidz1", "zfs-raidz2", "zfs-raidz3"}
 
@@ -40,6 +43,40 @@ type Settings struct {
 	// The bootstrap creates each of them that has no CreatedBy. A topology
 	// without the section has none.
 	Pools []PoolSettings `json:"pools" yaml:"pools"`
+
+	// Networks are the physical networks of the cluster, in the project
+	// default. The code of the repository creates them, and Virga doesn't. A
+	// topology without the key has none.
+	Networks []NetworkSettings `json:"networks,omitempty" yaml:"networks,omitempty"`
+}
+
+// NetworkSettings describes one physical network of the cluster. Virga doesn't
+// create the network, so the type has none of the other keys of the network.
+type NetworkSettings struct {
+	// Name is the name of the network in Incus. Each network must have a
+	// name, and no two networks can have the same name.
+	Name string `json:"name" yaml:"name"`
+
+	// Parent is the device that is the parent of the network on every member.
+	// It is one name for all members. On IncusOS it is an interface, a bond or
+	// a VLAN of the network configuration of the node. The operator names each
+	// of these, and Incus sees a device of that name, whatever the hardware
+	// under it is. Each network must have a parent.
+	Parent string `json:"parent" yaml:"parent"`
+}
+
+// Parents returns the parents of the Networks of s, each one time, in the order
+// of the list.
+func (s Settings) Parents() []string {
+	var parents []string
+
+	for _, n := range s.Networks {
+		if !slices.Contains(parents, n.Parent) {
+			parents = append(parents, n.Parent)
+		}
+	}
+
+	return parents
 }
 
 // PoolSettings describes one storage pool that every member has. The storage
@@ -92,12 +129,13 @@ type PoolSettings struct {
 
 // SettingsOf reads the section of the cluster module from the topology t and
 // returns it. If t has no such section, it returns the zero Settings, which has
-// no pools. t can't be nil.
+// no pools and no networks. t can't be nil.
 //
 // It returns an error when the section has a key that [Settings] doesn't have,
-// and when a pool breaks a rule that [PoolSettings] gives for its fields. It
-// also returns an error when a pool has no name or is listed twice. An empty
-// entry in the list is a pool without a name.
+// and when a pool or a network breaks a rule that [PoolSettings] or
+// [NetworkSettings] gives for its fields. It also returns an error when a pool
+// has no name or is listed twice. An empty entry in a list is a pool or a
+// network without a name.
 func SettingsOf(t *topology.Topology) (Settings, error) {
 	var s Settings
 
@@ -106,7 +144,7 @@ func SettingsOf(t *topology.Topology) (Settings, error) {
 		return Settings{}, err
 	}
 
-	err = checkPools(t, s.Pools)
+	err = cmp.Or(checkPools(t, s.Pools), checkNetworks(s.Networks))
 	if err != nil {
 		return Settings{}, fmt.Errorf("topology %s: the section of module %s: %w", t.Name, moduleName, err)
 	}
@@ -144,15 +182,40 @@ func checkPools(t *topology.Topology, pools []PoolSettings) error {
 	return checkAsWritten(t)
 }
 
-// checkAsWritten refuses an empty entry in the pools of t's section and a local_quota without a value, which the decoded Settings don't show.
+// checkNetworks refuses a network without a name or a parent, and one that is in the list twice.
+func checkNetworks(networks []NetworkSettings) error {
+	seen := map[string]bool{}
+
+	for _, n := range networks {
+		switch {
+		case n.Name == "":
+			return errNoNetworkName
+		case n.Parent == "":
+			return fmt.Errorf("network %s has no parent", n.Name)
+		case seen[n.Name]:
+			return fmt.Errorf("network %s is in the cluster section twice", n.Name)
+		}
+
+		seen[n.Name] = true
+	}
+
+	return nil
+}
+
+// checkAsWritten refuses an empty entry in the pools or networks of t's section and a local_quota without a value, which the decoded Settings don't show.
 func checkAsWritten(t *topology.Topology) error {
 	var section struct {
-		Pools []map[string]any `yaml:"pools"`
+		Pools    []map[string]any `yaml:"pools"`
+		Networks []map[string]any `yaml:"networks"`
 	}
 
 	_, err := t.Section(moduleName, &section)
 	if err != nil {
 		return err
+	}
+
+	if slices.ContainsFunc(section.Networks, func(keys map[string]any) bool { return len(keys) == 0 }) {
+		return errNoNetworkName
 	}
 
 	for _, keys := range section.Pools {

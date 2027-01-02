@@ -172,3 +172,25 @@ func TestSeedsOf(t *testing.T) {
 		}
 	}
 }
+
+// wired is a module that needs network interfaces on every node.
+type wired struct {
+	testModule
+	interfaces []string
+}
+
+func (w wired) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Interfaces: w.interfaces}
+}
+
+func TestSeedsOfHasEachInterfaceOnce(t *testing.T) {
+	modules := []module.Module{
+		wired{testModule{name: "a"}, []string{"br0"}},
+		wired{testModule{name: "b"}, []string{"br0", "br1"}},
+	}
+
+	got := module.SeedsOf(modules, topology.Reference(), "node-1").Interfaces
+	if !slices.Equal(got, []string{"br0", "br1"}) {
+		t.Fatalf("SeedsOf has the interfaces %v, want [br0 br1]", got)
+	}
+}
